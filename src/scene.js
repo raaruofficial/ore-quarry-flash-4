@@ -24,6 +24,17 @@ const BASE_EMISSIVE = 0xffb020;
 const BASE_EMISSIVE_INTENSITY = 1.6;
 const ASH_COLOR = 0x6e625a;
 
+// HAUNT Light's thermal ramp (ore-intel/light, haunt-light.html HEAT_STOPS):
+// cold navy -> blue -> green -> amber -> red hot. Mirrored verbatim so the
+// Quarry's tile heat speaks HAUNT's language.
+const HEAT_STOPS = [
+  new THREE.Color(0x0a1020),
+  new THREE.Color(0x1e40af),
+  new THREE.Color(0x10b981),
+  new THREE.Color(0xf59e0b),
+  new THREE.Color(0xef4444)
+];
+
 const CAMERA_TARGET = new THREE.Vector3(-1.13, 0, -1.13);
 const FIT_HALF = (SPAN + 4.6) / 2;
 const FIT_TOP = 0;
@@ -110,6 +121,7 @@ export function createScene(canvas) {
 
   // ---------------- tiles ----------------
   const tileGeo = new THREE.BoxGeometry(TILE, 0.5, TILE);
+  const tileSurfaces = [];
   for (let tile = 0; tile < 25; tile++) {
     const rand = mulberry32(tile * 31 + 7);
     const mat = new THREE.MeshStandardMaterial({
@@ -122,6 +134,12 @@ export function createScene(canvas) {
     const c = tileCenter(tile);
     mesh.position.set(c.x, -0.25, c.z);
     scene.add(mesh);
+    tileSurfaces.push({
+      material: mat,
+      baseColor: mat.color.clone(),
+      flash: 0,
+      shown: 0
+    });
   }
 
   // ---------------- light stacks ----------------
@@ -398,6 +416,68 @@ export function createScene(canvas) {
     }
   }
 
+  // ---------------- tile heat (HAUNT language) ----------------
+  // In-house addition (owner-directed, 2026-12-04): the tiles carry a heat
+  // map in HAUNT Light's language — per-tile deployed SOL normalised by the
+  // round's hottest tile (HAUNT's tileSol / max), coloured on HAUNT's
+  // thermal ramp, with HAUNT's deploy flash (set to 1 on a deploy, decaying
+  // at 2.2/s), a gentle breath on the glow, losers dimmed at reveal, and
+  // the winning tile pulsing gold on HAUNT's winner rhythm (sin(t / 0.18)).
+  // Presentation only: heat reads the scene's own per-tile lamports (the
+  // stacks' counters); the fold, placement and choreography are untouched.
+  const heatState = { settled: false, winner: -1, t: 0 };
+  const heatColor = new THREE.Color();
+
+  function heatRamp(heat, out) {
+    const h = Math.max(0, Math.min(1, heat));
+    const f = h * (HEAT_STOPS.length - 1);
+    const ii = Math.min(HEAT_STOPS.length - 2, Math.floor(f));
+    out.copy(HEAT_STOPS[ii]).lerp(HEAT_STOPS[ii + 1], f - ii);
+    return out;
+  }
+
+  function updateHeat(dt, elapsed) {
+    let maxLamports = 0;
+    for (let i = 0; i < stacks.length; i++) {
+      if (stacks[i].lamports > maxLamports) maxLamports = stacks[i].lamports;
+    }
+
+    if (heatState.settled) heatState.t += dt;
+    const loseDim = heatState.settled
+      ? Math.max(0.08, 1 - heatState.t / 0.8)
+      : 1;
+    const winPulse = 0.6 + 0.4 * Math.sin(elapsed / 0.18);
+
+    for (let i = 0; i < tileSurfaces.length; i++) {
+      const surf = tileSurfaces[i];
+      const target = maxLamports > 0 ? stacks[i].lamports / maxLamports : 0;
+      const blend = 1 - Math.exp(-6 * dt);
+      surf.shown += (target - surf.shown) * blend;
+      if (surf.flash > 0) surf.flash = Math.max(0, surf.flash - dt * 2.2);
+
+      heatRamp(surf.shown, heatColor);
+      const breath = 0.88 + 0.12 * Math.sin((elapsed * Math.PI * 2) / 3.4 + i * 0.7);
+
+      let tint = 0.38 * surf.shown;
+      let intensity = surf.shown * 0.85 * breath + surf.flash * 0.9;
+      surf.material.emissive.copy(heatColor);
+
+      if (heatState.settled) {
+        if (i === heatState.winner) {
+          tint = 0.38;
+          intensity = 0.7 + 1.3 * winPulse + surf.flash * 0.5;
+          surf.material.emissive.setHex(0xffb020);
+        } else {
+          tint *= loseDim;
+          intensity *= loseDim;
+        }
+      }
+
+      surf.material.color.copy(surf.baseColor).lerp(heatColor, tint);
+      surf.material.emissiveIntensity = intensity;
+    }
+  }
+
   // ---------------- event handling ----------------
   function resetPit() {
     fx.clear();
@@ -422,6 +502,17 @@ export function createScene(canvas) {
         stack.blocks[k].visible = false;
       }
     }
+
+    heatState.settled = false;
+    heatState.winner = -1;
+    heatState.t = 0;
+    for (let i = 0; i < tileSurfaces.length; i++) {
+      const surf = tileSurfaces[i];
+      surf.flash = 0;
+      surf.shown = 0;
+      surf.material.color.copy(surf.baseColor);
+      surf.material.emissiveIntensity = 0;
+    }
   }
 
   function handleRoundOpen() {
@@ -438,6 +529,7 @@ export function createScene(canvas) {
     const stack = stacks[tile];
     const amount = Number(ev.amount_lamports) || 0;
     stack.lamports += amount;
+    tileSurfaces[tile].flash = 1;
 
     const target = Math.round(stack.lamports / LAMPORTS_PER_BLOCK);
     stack.target = Math.max(0, Math.min(MAX_BLOCKS, target));
@@ -449,6 +541,10 @@ export function createScene(canvas) {
 
   function handleRoundClose(ev) {
     const winningTile = ev.winning_tile;
+
+    heatState.settled = true;
+    heatState.winner = winningTile;
+    heatState.t = 0;
 
     for (let i = 0; i < stacks.length; i++) {
       const stack = stacks[i];
@@ -592,6 +688,7 @@ export function createScene(canvas) {
     updateTimers(dt);
     updateStacks(dt);
     updateShockwave(dt);
+    updateHeat(dt, elapsed);
 
     if (miners && typeof miners.update === 'function') {
       miners.update(dt);
