@@ -24,11 +24,10 @@ const BASE_EMISSIVE = 0xffb020;
 const BASE_EMISSIVE_INTENSITY = 1.6;
 const ASH_COLOR = 0x6e625a;
 
-const CAMERA_TARGET = new THREE.Vector3(-0.64, 0, -0.64);
+const CAMERA_TARGET = new THREE.Vector3(-1.13, 0, -1.13);
 const FIT_HALF = (SPAN + 4.6) / 2;
 const FIT_TOP = 0;
 const FIT_BOTTOM = -2.15;
-const NDC_MARGIN = 0.96;
 
 const GOLD_BURST = {
   count: 130,
@@ -76,24 +75,24 @@ export function createScene(canvas) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b0705);
-  scene.fog = new THREE.FogExp2(0x0b0705, 0.010);
+  scene.fog = new THREE.FogExp2(0x0b0705, 0.007);
 
   const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 500);
 
   // ---------------- lights ----------------
-  scene.add(new THREE.HemisphereLight(0xffd9a0, 0x3a2415, 0.55));
+  scene.add(new THREE.HemisphereLight(0xffd9a0, 0x3a2415, 0.85));
 
-  const sun = new THREE.DirectionalLight(0xffca7a, 1.15);
+  const sun = new THREE.DirectionalLight(0xffca7a, 1.35);
   sun.position.set(8, 14, 6);
   scene.add(sun);
 
-  scene.add(new THREE.AmbientLight(0xffe0b8, 0.18));
+  scene.add(new THREE.AmbientLight(0xffe0b8, 0.22));
 
   // ---------------- terraces ----------------
   const terraces = [
-    { top: -0.5, size: SPAN + 1.4, color: 0x64452a },
-    { top: -1.05, size: SPAN + 3.0, color: 0x54381f },
-    { top: -1.6, size: SPAN + 4.6, color: 0x452d18 }
+    { top: -0.5, size: SPAN + 1.4, color: 0x715030 },
+    { top: -1.05, size: SPAN + 3.0, color: 0x624325 },
+    { top: -1.6, size: SPAN + 4.6, color: 0x51371f }
   ];
 
   for (let i = 0; i < terraces.length; i++) {
@@ -114,7 +113,7 @@ export function createScene(canvas) {
   for (let tile = 0; tile < 25; tile++) {
     const rand = mulberry32(tile * 31 + 7);
     const mat = new THREE.MeshStandardMaterial({
-      color: 0x7a5636,
+      color: 0x8a6240,
       roughness: 0.95,
       metalness: 0.0
     });
@@ -247,34 +246,37 @@ export function createScene(canvas) {
 
   const baseDir = direction(AZ_BASE, EL_BASE);
 
-  function fitsAt(distance) {
+  // In-house camera fix (owner-directed, 2026-12-04): fit per Amendment 2 of
+  // brief5c — measure the pit box's projected extent at a trial distance and
+  // scale so the board OVERFLOWS the portrait frame (~112% of frame width)
+  // like the owner's reference photo, instead of fitting inside it.
+  const TRIAL_DISTANCE = 24;
+
+  function fitCamera() {
     camera.position.set(
-      CAMERA_TARGET.x + baseDir.x * distance,
-      CAMERA_TARGET.y + baseDir.y * distance,
-      CAMERA_TARGET.z + baseDir.z * distance
+      CAMERA_TARGET.x + baseDir.x * TRIAL_DISTANCE,
+      CAMERA_TARGET.y + baseDir.y * TRIAL_DISTANCE,
+      CAMERA_TARGET.z + baseDir.z * TRIAL_DISTANCE
     );
     camera.lookAt(CAMERA_TARGET);
     camera.updateMatrixWorld(true);
 
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
     for (let i = 0; i < fitCorners.length; i++) {
       projected.copy(fitCorners[i]).project(camera);
-      if (
-        Math.abs(projected.x) > NDC_MARGIN ||
-        Math.abs(projected.y) > NDC_MARGIN
-      ) {
-        return false;
-      }
+      if (projected.x < minX) minX = projected.x;
+      if (projected.x > maxX) maxX = projected.x;
+      if (projected.y < minY) minY = projected.y;
+      if (projected.y > maxY) maxY = projected.y;
     }
-    return true;
-  }
-
-  function fitCamera() {
-    let d = 20;
-    for (let i = 0; i < 40; i++) {
-      if (fitsAt(d)) break;
-      d *= 1.15;
-    }
-    baseDistance = d;
+    const ndcW = maxX - minX;
+    const ndcH = maxY - minY;
+    baseDistance = camera.aspect < 1
+      ? TRIAL_DISTANCE * (ndcW / 2.24)
+      : TRIAL_DISTANCE * (ndcH / 1.92);
   }
 
   function updateCamera(elapsed) {
