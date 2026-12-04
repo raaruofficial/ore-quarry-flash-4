@@ -1,0 +1,294 @@
+import * as THREE from 'three';
+import { mulberry32 } from './feed.js';
+
+const PALETTE = [
+  0xd94f30, 0xe9c46a, 0x2a9d8f, 0x457b9d,
+  0x9b5de5, 0xf15bb5, 0x60a561, 0xe07a5f,
+  0x3d405b, 0x81b29a, 0xf2cc8f, 0xbc4749
+];
+const CHARCOAL = 0x26221f;
+const SKIN = 0xc98d64;
+const HANDLE = 0x7a5c38;
+const PICK_HEAD = 0x9aa0a6;
+const LAMP_COLOR = 0x554411;
+const LAMP_EMISSIVE = 0xffd98a;
+
+function darken(hex, f) {
+  const r = Math.round(((hex >> 16) & 255) * f);
+  const g = Math.round(((hex >> 8) & 255) * f);
+  const b = Math.round((hex & 255) * f);
+  return (r << 16) | (g << 8) | b;
+}
+
+function lerpAngle(a, b, t) {
+  let d = (b - a) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+export function createMiners(deps) {
+  const { tileCenter, tileTopY, tileSize: S, rimPoint } = deps;
+
+  const group = new THREE.Group();
+  const miners = [];
+  const byId = new Map();
+  const overflowCounts = new Map();
+  let clock = 0;
+
+  const rawVals = [-0.312, -0.156, 0, 0.156, 0.312];
+  const rawSlots = [];
+  for (const fz of rawVals) {
+    for (const fx of rawVals) rawSlots.push({ fx, fz });
+  }
+  rawSlots.sort((a, b) => {
+    const da = a.fx * a.fx + a.fz * a.fz;
+    const db = b.fx * b.fx + b.fz * b.fz;
+    if (da !== db) return da - db;
+    if (a.fz !== b.fz) return a.fz - b.fz;
+    return a.fx - b.fx;
+  });
+  const slotOffsets = rawSlots.map(p => ({ x: p.fx * S, z: p.fz * S }));
+
+  const matCache = new Map();
+  const mat = hex => {
+    const k = hex >>> 0;
+    if (!matCache.has(k)) {
+      matCache.set(k, new THREE.MeshStandardMaterial({
+        color: hex,
+        roughness: 0.85,
+        metalness: 0.04
+      }));
+    }
+    return matCache.get(k);
+  };
+  const lampMat = new THREE.MeshStandardMaterial({
+    color: LAMP_COLOR,
+    emissive: LAMP_EMISSIVE,
+    emissiveIntensity: 2.2,
+    roughness: 0.5
+  });
+
+  const geom = {
+    leg: new THREE.BoxGeometry(0.045 * S, 0.11 * S, 0.05 * S),
+    torso: new THREE.BoxGeometry(0.14 * S, 0.13 * S, 0.07 * S),
+    arm: new THREE.BoxGeometry(0.035 * S, 0.12 * S, 0.05 * S),
+    head: new THREE.BoxGeometry(0.09 * S, 0.09 * S, 0.09 * S),
+    brim: new THREE.BoxGeometry(0.13 * S, 0.02 * S, 0.13 * S),
+    dome: new THREE.BoxGeometry(0.10 * S, 0.05 * S, 0.10 * S),
+    lamp: new THREE.BoxGeometry(0.03 * S, 0.03 * S, 0.03 * S),
+    handle: new THREE.BoxGeometry(0.02 * S, 0.16 * S, 0.02 * S),
+    pickHead: new THREE.BoxGeometry(0.11 * S, 0.02 * S, 0.03 * S)
+  };
+
+  function addBox(parent, geometry, material, x, y, z) {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  function livery(record) {
+    const rand = mulberry32(record.livery_seed);
+    const ti = Math.floor(rand() * PALETTE.length);
+    const torso = PALETTE[ti];
+    let hi = Math.floor(rand() * PALETTE.length);
+    if (PALETTE[hi] === torso) hi = (hi + 5) % PALETTE.length;
+    const helmet = PALETTE[hi];
+    const phase = rand() * Math.PI * 2;
+    return { torso, helmet, phase };
+  }
+
+  function buildFigure(record, index, count) {
+    const { torso, helmet, phase } = livery(record);
+    const figure = new THREE.Group();
+    figure.visible = true;
+
+    addBox(figure, geom.leg, mat(CHARCOAL), -0.035 * S, 0.055 * S, 0);
+    addBox(figure, geom.leg, mat(CHARCOAL), 0.035 * S, 0.055 * S, 0);
+    addBox(figure, geom.torso, mat(torso), 0, 0.155 * S, 0);
+
+    const armMat = mat(darken(torso, 0.75));
+    addBox(figure, geom.arm, armMat, -0.0875 * S, 0.15 * S, 0);
+    addBox(figure, geom.arm, armMat, 0.0875 * S, 0.15 * S, 0);
+
+    addBox(figure, geom.head, mat(SKIN), 0, 0.255 * S, 0);
+    addBox(figure, geom.brim, mat(helmet), 0, 0.31 * S, 0);
+    addBox(figure, geom.dome, mat(helmet), 0, 0.345 * S, 0);
+    addBox(figure, geom.lamp, lampMat, 0, 0.345 * S, 0.065 * S);
+
+    const pivot = new THREE.Group();
+    pivot.position.set(0.10 * S, 0.18 * S, 0);
+    const handle = new THREE.Mesh(geom.handle, mat(HANDLE));
+    handle.position.y = 0.08 * S;
+    const head = new THREE.Mesh(geom.pickHead, mat(PICK_HEAD));
+    head.position.y = 0.16 * S;
+    head.rotation.z = -0.25;
+    pivot.add(handle, head);
+    figure.add(pivot);
+
+    const rp = rimPoint(index, count);
+    figure.position.set(rp.x, rp.y, rp.z);
+    figure.rotation.y = Math.atan2(-rp.x, -rp.z);
+
+    return {
+      id: record.id,
+      record,
+      index,
+      figure,
+      pivot,
+      phase,
+      homeTile: null,
+      slot: -1,
+      overflow: null,
+      state: 'rim',
+      walk: null,
+      rimPos: new THREE.Vector3(rp.x, rp.y, rp.z)
+    };
+  }
+
+  function slotWorld(tile, slot, overflow) {
+    const c = tileCenter(tile);
+    const off = slotOffsets[slot] || { x: 0, z: 0 };
+    let x = c.x + off.x;
+    let z = c.z + off.z;
+    if (overflow) {
+      x += Math.cos(overflow.angle) * overflow.radius;
+      z += Math.sin(overflow.angle) * overflow.radius;
+    }
+    return new THREE.Vector3(x, tileTopY, z);
+  }
+
+  function assignSlot(tile) {
+    for (let i = 0; i < 25; i++) {
+      let used = false;
+      for (const m of miners) {
+        if (m.homeTile === tile && m.slot === i && !m.overflow) {
+          used = true;
+          break;
+        }
+      }
+      if (!used) return { slot: i, overflow: null };
+    }
+    const index = overflowCounts.get(tile) || 0;
+    overflowCounts.set(tile, index + 1);
+    return {
+      slot: index % 25,
+      overflow: { angle: index * 2.399963, radius: 0.05 * S }
+    };
+  }
+
+  function setMiners(records) {
+    for (const m of miners) group.remove(m.figure);
+    miners.length = 0;
+    byId.clear();
+    overflowCounts.clear();
+
+    records.forEach((record, index) => {
+      const m = buildFigure(record, index, records.length);
+      miners.push(m);
+      byId.set(m.id, m);
+      group.add(m.figure);
+    });
+  }
+
+  function onDeploy(minerId, tile) {
+    const m = byId.get(minerId);
+    if (!m) return;
+    if (m.homeTile === tile) return;
+
+    m.homeTile = null;
+    m.slot = -1;
+    m.overflow = null;
+
+    const assigned = assignSlot(tile);
+    m.slot = assigned.slot;
+    m.overflow = assigned.overflow;
+    m.homeTile = tile;
+
+    const target = slotWorld(tile, m.slot, m.overflow);
+    const from = m.figure.position.clone();
+    const distance = from.distanceTo(target);
+    const duration = Math.max(0.3, Math.min(2.2, distance / (1.6 * S)));
+
+    m.state = 'walk';
+    m.walk = { from, to: target, t: 0, dur: duration };
+    m.pivot.rotation.x = 0;
+  }
+
+  function onRoundReset() {
+    overflowCounts.clear();
+    const count = miners.length;
+
+    for (let i = 0; i < count; i++) {
+      const m = miners[i];
+      m.homeTile = null;
+      m.slot = -1;
+      m.overflow = null;
+      m.state = 'rim';
+      m.walk = null;
+      m.pivot.rotation.x = 0;
+
+      const rp = rimPoint(m.index, count);
+      m.rimPos.set(rp.x, rp.y, rp.z);
+      m.figure.position.set(rp.x, rp.y, rp.z);
+      m.figure.rotation.y = Math.atan2(-rp.x, -rp.z);
+    }
+  }
+
+  function update(dtSec) {
+    clock += dtSec;
+    const time = clock;
+
+    for (const m of miners) {
+      if (m.state === 'walk' && m.walk) {
+        const w = m.walk;
+        w.t += dtSec;
+        let progress = w.dur > 0 ? w.t / w.dur : 1;
+
+        if (progress >= 1) {
+          m.figure.position.copy(w.to);
+          m.figure.rotation.y = Math.atan2(-m.figure.position.x, -m.figure.position.z);
+          m.state = 'work';
+          m.walk = null;
+        } else {
+          m.figure.position.lerpVectors(w.from, w.to, progress);
+          const bob = Math.sin(progress * Math.PI * 6) * 0.012 * S;
+          m.figure.position.y = w.from.y + (w.to.y - w.from.y) * progress + bob;
+
+          const dx = w.to.x - w.from.x;
+          const dz = w.to.z - w.from.z;
+          const targetAngle = Math.atan2(dx, dz);
+          m.figure.rotation.y = lerpAngle(
+            m.figure.rotation.y,
+            targetAngle,
+            Math.min(1, dtSec * 12)
+          );
+          m.pivot.rotation.x = 0;
+          continue;
+        }
+      }
+
+      if (m.state === 'work' && m.homeTile !== null) {
+        const s = Math.sin(time * 2.4 + m.phase);
+        m.pivot.rotation.x = -0.5 + s * 0.45;
+        m.figure.position.y = tileTopY + Math.max(0, s) * 0.006 * S;
+      } else if (m.state === 'rim') {
+        m.pivot.rotation.x = 0;
+        m.figure.position.y = m.rimPos.y + Math.sin(time * 2 + m.phase) * 0.006 * S;
+      }
+    }
+  }
+
+  function snapshot() {
+    const out = {};
+    for (const m of miners) {
+      if (m.homeTile !== null) {
+        out[m.id] = { tile: m.homeTile, slot: m.slot };
+      }
+    }
+    return out;
+  }
+
+  return { group, setMiners, onDeploy, onRoundReset, update, snapshot };
+}
