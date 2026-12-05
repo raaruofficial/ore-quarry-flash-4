@@ -590,7 +590,11 @@ panelEl.addEventListener('click', (e) => {
 
 function updateFacts() {
   factRoundEl.textContent = state.round === null ? '—' : String(state.round);
-  factMinersEl.textContent = String((state.tiles || []).reduce((sum, tile) => sum + (tile.miner_count || 0), 0));
+  // Distinct miners in the round = the roster size. (Summing per-tile
+  // miner_count double-counts every multi-tile miner — a 155-miner
+  // round read "1961 miners". Fixed 2026-12-05, main, on the stack
+  // lane's flag.)
+  factMinersEl.textContent = String(state.miners ? state.miners.size : 0);
   factPotEl.textContent = formatSol(state.total_deployed_lamports) + ' SOL';
   // Leader readout (concept rework, 2026-12-05): the plinth + heat
   // show WHERE the money is comparatively; the exact figure for the
