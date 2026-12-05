@@ -1008,6 +1008,12 @@ export function createScene(canvas) {
     }
   }
 
+  function setMineMiner(id) {
+    if (miners && typeof miners.setMine === 'function') {
+      miners.setMine(id);
+    }
+  }
+
   function liveryFor(record) {
     return miners && typeof miners.liveryFor === 'function'
       ? miners.liveryFor(record)
@@ -1064,6 +1070,7 @@ export function createScene(canvas) {
     snapshotHomes,
     setMinerTapHandler,
     setSelectedMiner,
+    setMineMiner,
     liveryFor,
     minerScreenPos,
     focusMiner,

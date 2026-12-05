@@ -467,3 +467,120 @@ body {
   margin-top: 2px;
   line-height: 1.35;
 }
+/* Feed line + your-mine (live feed build, 2026-12-05). The feed line is
+   the board's honesty label: it always says where the data came from
+   and how old it is. LIVE is cream, STALE amber, demo/lost red-amber —
+   a stale or fixture surface never wears the live colour. */
+#feed-line {
+  position: fixed;
+  left: 50%;
+  bottom: 104px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+  color: rgba(232, 217, 189, 0.75);
+  background: rgba(20, 12, 6, 0.5);
+  border: 1px solid rgba(232, 217, 189, 0.12);
+  border-radius: 999px;
+  padding: 4px 12px;
+  pointer-events: none;
+  user-select: none;
+}
+
+#feed-line.live {
+  color: #b7f4d8;
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+#feed-line.stale {
+  color: #ffd76a;
+  border-color: rgba(232, 179, 61, 0.5);
+}
+
+#feed-line.dead {
+  color: #ff9d7a;
+  border-color: rgba(224, 122, 95, 0.55);
+}
+
+.mine-form {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+
+.mine-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(232, 217, 189, 0.25);
+  border-radius: 10px;
+  color: #f2ead8;
+  font-size: 13px;
+  padding: 10px 12px;
+}
+
+.mine-input::placeholder {
+  color: rgba(232, 217, 189, 0.4);
+}
+
+.mine-btn {
+  background: rgba(45, 212, 191, 0.16);
+  border: 1px solid rgba(45, 212, 191, 0.55);
+  color: #5eead4;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 10px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mine-btn.ghost {
+  background: transparent;
+  border-color: rgba(232, 217, 189, 0.25);
+  color: rgba(232, 217, 189, 0.8);
+}
+
+.mine-err {
+  color: #ff9d7a;
+  font-size: 12.5px;
+  margin: 6px 0;
+  line-height: 1.45;
+}
+
+.mine-you {
+  display: inline-block;
+  color: #5eead4;
+  border: 1px solid rgba(45, 212, 191, 0.55);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 2px 9px;
+  margin-left: 8px;
+  vertical-align: 2px;
+}
+
+.mine-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 4px 0 8px;
+}
+
+.mine-tile {
+  background: rgba(232, 179, 61, 0.14);
+  border: 1px solid rgba(232, 179, 61, 0.4);
+  color: #ffd76a;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+}
+
+.mine-actions {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0 4px;
+}

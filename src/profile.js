@@ -110,6 +110,7 @@ export function createProfileTracker() {
       solPerDeploy: a && a.deploys > 0 ? sol / a.deploys : 0,
       roundSol: c ? c.sol : 0,
       roundTiles: c ? c.tiles.size : 0,
+      roundTilesList: c ? [...c.tiles].sort((a, b) => a - b) : [],
       currentRound
     };
   }

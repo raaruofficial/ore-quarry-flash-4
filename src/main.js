@@ -17,6 +17,86 @@ const factRoundEl = document.getElementById('fact-round');
 const factMinersEl = document.getElementById('fact-miners');
 const factPotEl = document.getElementById('fact-pot');
 const profileEl = document.getElementById('profile');
+const feedLineEl = document.getElementById('feed-line');
+
+// ---- live feed (live feed build, 2026-12-05) ----
+// The board's default source is the LIVE CENSUS: an assembly on the
+// estate VM folds the poller's census (rounds_v4 + miners_v4) into
+// fixture-format rounds every 2 minutes and serves them from ore-spare.
+// The fixture loop remains as the explicit fallback — and it is always
+// LABELLED as demo data when it runs (the HAUNT law: a stale or fixture
+// surface never poses as live). ?fixture=1 forces the demo.
+// Freshness is judged HERE, from the manifest's built_at and its own
+// budget — never from a label the serve stamps on itself.
+const FEED_ORIGIN = 'https://quarry.137-184-143-128.sslip.io';
+const urlParams = new URLSearchParams(location.search);
+let MODE = 'boot'; // 'live' | 'fixture'
+let feedLost = false;
+const feed = {
+  manifest: null,
+  rounds: null,
+  roundsSnapshot: null,
+  lastPlayed: 0
+};
+
+function feedAgeS() {
+  if (!feed.manifest || !feed.manifest.built_at) return null;
+  const t = Date.parse(feed.manifest.built_at);
+  if (!isFinite(t)) return null;
+  return Math.max(0, (Date.now() - t) / 1000);
+}
+
+function feedState() {
+  const age = feedAgeS();
+  if (age === null || !feed.manifest || !feed.manifest.budget) return 'unknown';
+  if (age > feed.manifest.budget.dead_after_s) return 'dead';
+  if (age > feed.manifest.budget.stale_after_s) return 'stale';
+  return 'current';
+}
+
+function ageText(s) {
+  if (s === null) return 'unknown age';
+  if (s < 90) return Math.round(s) + 's old';
+  return Math.round(s / 60) + 'm old';
+}
+
+function updateFeedLine() {
+  if (MODE === 'live') {
+    const st = feedState();
+    const newest = feed.manifest ? feed.manifest.newest_round : null;
+    if (st === 'current') {
+      feedLineEl.className = 'live';
+      feedLineEl.textContent = 'LIVE · census round ' + (newest ?? '—') +
+        ' · data ' + ageText(feedAgeS());
+    } else if (st === 'stale') {
+      feedLineEl.className = 'stale';
+      feedLineEl.textContent = 'STALE · census data ' + ageText(feedAgeS()) +
+        ' · last round ' + (newest ?? '—');
+    } else {
+      feedLineEl.className = 'dead';
+      feedLineEl.textContent = 'LIVE FEED STALE · census data ' + ageText(feedAgeS());
+    }
+  } else if (MODE === 'fixture') {
+    feedLineEl.className = 'dead';
+    feedLineEl.textContent = feedLost
+      ? 'LIVE FEED UNREACHABLE · showing demo rounds (fixture data)'
+      : 'DEMO · fixture rounds — not live census data';
+  } else {
+    feedLineEl.className = '';
+    feedLineEl.textContent = 'Connecting to the live census…';
+  }
+}
+
+async function refreshManifest() {
+  feed.manifest = await fetchJson(FEED_ORIGIN + '/api/manifest');
+  updateFeedLine();
+  return feed.manifest;
+}
+
+function feedWatch() {
+  if (MODE !== 'live') return;
+  refreshManifest().catch(() => { updateFeedLine(); });
+}
 
 const scene = createScene(pitEl);
 scene.start();
@@ -37,6 +117,13 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[ch]));
+}
+
+// Display name with the .skr suffix ONLY where the record claims one:
+// fixture handles are .skr names; live census records carry skr:false
+// (a wallet whose name we do not know never wears an invented one).
+function displayName(record) {
+  return record.skr === false ? String(record.handle) : String(record.handle) + '.skr';
 }
 
 function hexCss(hex) {
@@ -91,7 +178,8 @@ function renderProfile() {
         '<div class="p-eyebrow">Miner profile</div>' +
         '<div class="p-handle">' + esc(record.handle) + '</div>' +
         '<div class="p-sub">' + esc(record.id) +
-          ' · <span class="p-rank">rank #' + record.global_rank + '</span></div>' +
+          (record.global_rank ? ' · <span class="p-rank">rank #' + record.global_rank + '</span>' : '') +
+          (openProfileId === mineWallet ? '<span class="mine-you">YOUR MINER</span>' : '') + '</div>' +
       '</div>' +
       '<button class="star' + (favourites.isFav(openProfileId) ? ' on' : '') +
         '" data-fav="' + esc(openProfileId) + '" aria-label="Favourite this miner">' +
@@ -116,11 +204,19 @@ function renderProfile() {
     fingerprintGrid(v.perTile) +
     '<div class="p-sec">Lifetime record</div>' +
     statRow('Lifetime deployed', formatSol(record.lifetime_deployed_lamports) + ' SOL') +
-    statRow('Lifetime ORE rewards', formatOre(record.lifetime_rewards_ore_atomic) + ' ORE') +
-    statRow('Global rank', '#' + record.global_rank) +
-    '<div class="p-fine">Fixture record — the pit&rsquo;s demo census. Unclaimed balances, ' +
-      'returns and claims are live-chain data; the Quarry shows only what the ' +
-      'record contains — never an invented number.</div>';
+    (record.lifetime_rewards_ore_atomic == null
+      ? statRow('Lifetime ORE rewards', '— not in the census snapshot')
+      : statRow(record.modelled_rewards ? 'Lifetime ORE rewards · MODELLED' : 'Lifetime ORE rewards',
+          formatOre(record.lifetime_rewards_ore_atomic) + ' ORE')) +
+    statRow('Global rank', record.global_rank ? '#' + record.global_rank : '—') +
+    (MODE === 'live'
+      ? '<div class="p-fine">Live census record — rounds collected by the estate poller; ' +
+        'lifetime deployed is the chain counter as of this round. ORE rewards are MODELLED ' +
+        'from the census (pro-rata on the winning tile), never claim records. Unclaimed ' +
+        'balances and claims are live-chain data the Quarry does not show.</div>'
+      : '<div class="p-fine">Fixture record — the pit&rsquo;s demo census. Unclaimed balances, ' +
+        'returns and claims are live-chain data; the Quarry shows only what the ' +
+        'record contains — never an invented number.</div>');
 }
 
 function openProfile(id) {
@@ -223,7 +319,7 @@ function renderBoard() {
     html +=
       '<div class="lb-row' + (r.id === openProfileId ? ' sel' : '') + '" data-miner="' + esc(r.id) + '">' +
         '<div class="lb-rank">' + (i + 1) + '</div>' +
-        '<div class="lb-name">' + esc(r.record.handle) + '.skr' +
+        '<div class="lb-name">' + esc(displayName(r.record)) +
           '<small>' + esc(r.id) +
           (r.wins > 0 ? ' · ' + r.wins + (r.wins === 1 ? ' win' : ' wins') + ' this loop' : '') +
           '</small></div>' +
@@ -260,7 +356,7 @@ function renderFavs() {
         '<div class="fav-chip" data-miner="' + esc(record.id) + '">' +
           '<div class="p-ident" style="background:linear-gradient(135deg,' +
             hexCss(liv.torso) + ',' + hexCss(liv.helmet) + ')">' + esc(initials) + '</div>' +
-          '<div class="fav-meta"><div class="fav-name">' + esc(record.handle) + '.skr</div>' +
+          '<div class="fav-meta"><div class="fav-name">' + esc(displayName(record)) + '</div>' +
           '<div class="fav-sub">' +
             (inRound
               ? '#' + rankOf.get(record.id) + ' this round · ' + formatSol(solOf.get(record.id)) + ' SOL'
@@ -279,10 +375,11 @@ function renderFavs() {
 function renderPanel() {
   if (activeTab === 'board') renderBoard();
   else if (activeTab === 'favs') renderFavs();
+  else if (activeTab === 'mine') renderMine();
 }
 
 function switchTab(name) {
-  activeTab = name === 'board' || name === 'favs' ? name : 'pit';
+  activeTab = name === 'board' || name === 'favs' || name === 'mine' ? name : 'pit';
   const buttons = tabsEl.querySelectorAll('button[data-tab]');
   for (const b of buttons) b.classList.toggle('on', b.getAttribute('data-tab') === activeTab);
   if (activeTab === 'pit') {
@@ -301,6 +398,160 @@ function toggleFav(id) {
   if (!panelEl.hidden) renderPanel();
 }
 
+// ---- your mine (live feed build, 2026-12-05) ----
+// The personal layer: the viewer names their wallet and the board
+// re-centres on them — their figure wears the TEAL mark (never the
+// gold of selection or favourites), and the Mine tab reads their
+// standing from the same census the board plays: substrate history
+// (rounds, deployed, tiles) plus the live loop's own fold for the
+// current picture. A wallet with no census history gets the truthful
+// empty state — never an invented miner. The address lives on this
+// device only (browser storage on this origin).
+const MINE_KEY = 'ore-quarry-mine-wallet-v1';
+let mineWallet = null;
+let mineStanding = undefined; // undefined = loading, null = not found
+let mineError = '';
+try { mineWallet = window.localStorage.getItem(MINE_KEY) || null; } catch { mineWallet = null; }
+
+const WALLET_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function figuresFor(records) {
+  const figs = records.filter((r) => r.figure !== false);
+  if (mineWallet) {
+    const mine = records.find((r) => r.id === mineWallet);
+    if (mine && !figs.includes(mine)) figs.push(mine);
+  }
+  return figs;
+}
+
+function applyMineMark() {
+  scene.setMineMiner(mineWallet && recordsById.has(mineWallet) ? mineWallet : null);
+}
+
+async function loadStanding() {
+  mineStanding = undefined;
+  if (!mineWallet || MODE !== 'live') { mineStanding = null; return; }
+  try {
+    mineStanding = await fetchJson(FEED_ORIGIN + '/p/miners/' + mineWallet + '.json');
+  } catch {
+    mineStanding = null;
+  }
+  if (activeTab === 'mine' && !panelEl.hidden) renderPanel();
+}
+
+async function setMineWallet(addr) {
+  const a = String(addr || '').trim();
+  mineError = '';
+  if (!WALLET_RE.test(a)) {
+    mineError = 'That does not look like a Solana wallet address — check it and try again.';
+    if (activeTab === 'mine') renderPanel();
+    return false;
+  }
+  mineWallet = a;
+  try { window.localStorage.setItem(MINE_KEY, a); } catch { /* session-only */ }
+  applyMineMark();
+  if (activeTab === 'mine') renderPanel();
+  await loadStanding();
+  return true;
+}
+
+function clearMineWallet() {
+  mineWallet = null;
+  mineStanding = undefined;
+  mineError = '';
+  try { window.localStorage.removeItem(MINE_KEY); } catch { /* noop */ }
+  scene.setMineMiner(null);
+  if (activeTab === 'mine') renderPanel();
+}
+
+async function connectMineWallet() {
+  const provider = window.solana;
+  if (!provider || typeof provider.connect !== 'function') return;
+  try {
+    const res = await provider.connect();
+    const pk = (res && res.publicKey) ? res.publicKey.toString()
+      : (provider.publicKey ? provider.publicKey.toString() : null);
+    if (pk) await setMineWallet(pk);
+  } catch { /* declined — the paste path remains */ }
+}
+
+function solFmt(sol) {
+  return (typeof sol === 'number' && isFinite(sol)) ? sol.toFixed(4) + ' SOL' : '—';
+}
+
+function renderMine() {
+  const st = panelEl.scrollTop;
+  let html = '<div class="lb-head"><div><div class="p-eyebrow">Your mine</div>' +
+    '<div class="lb-title">The pit, about you</div></div></div>';
+  if (!mineWallet) {
+    html += '<div class="lb-empty">Name your wallet and the board re-centres on you: ' +
+      'your miner wears a teal mark, and your standing — rounds, deployed SOL, the tiles ' +
+      'you work — is read from the same live census the pit plays.</div>' +
+      '<div class="mine-form"><input class="mine-input" id="mine-input" type="text" ' +
+      'placeholder="Paste your wallet address" autocomplete="off" spellcheck="false">' +
+      '<button class="mine-btn" data-mine-set="1">Set</button></div>' +
+      (window.solana ? '<div class="mine-actions"><button class="mine-btn ghost" data-mine-connect="1">Connect wallet</button></div>' : '') +
+      (mineError ? '<div class="mine-err">' + esc(mineError) + '</div>' : '') +
+      '<div class="p-fine">Your address stays on this device (browser storage on this origin). ' +
+      'Nothing is sent anywhere except the lookup of that address&rsquo;s public census record.</div>';
+    panelEl.innerHTML = html;
+    panelEl.scrollTop = st;
+    return;
+  }
+  const v = profiles.view(mineWallet);
+  const inRecords = recordsById.has(mineWallet);
+  html += '<div class="p-sec">Your wallet</div>' +
+    statRow('Address', mineWallet.slice(0, 8) + '…' + mineWallet.slice(-6)) +
+    statRow('On this board', inRecords
+      ? (v.roundTiles > 0 ? 'Mining — ' + formatSol(v.roundSol) + ' SOL this round' : 'In the round roster')
+      : 'Not in the current round');
+  if (v.roundTiles > 0) {
+    html += statRow('Tiles this round', v.roundTiles + ' of 25') +
+      '<div class="mine-tiles">' + v.roundTilesList.map((t) => '<span class="mine-tile">#' + t + '</span>').join('') + '</div>';
+  }
+  if (v.roundsActive > 0) {
+    html += '<div class="p-sec">This visit — the rounds you watched</div>' +
+      statRow('Rounds active', String(v.roundsActive)) +
+      statRow('SOL deployed', formatSol(v.sol) + ' SOL') +
+      statRow('Wins', String(v.wins));
+  }
+  if (MODE !== 'live') {
+    html += '<div class="lb-empty">The demo pit runs on fixture miners, so no census standing ' +
+      'can be shown for a real wallet here.</div>';
+  } else if (mineStanding === undefined) {
+    html += '<div class="lb-empty">Looking up your census record…</div>';
+  } else if (mineStanding === null) {
+    html += '<div class="lb-empty">No mining history in the census for this wallet — yet.<br>' +
+      'The census holds the recorded rounds of the mine; if this wallet deploys, its record ' +
+      'appears here after the census collects the round. Nothing about it has been invented.</div>';
+  } else {
+    const s = mineStanding;
+    html += '<div class="p-sec">Census standing</div>' +
+      statRow('Global rank', s.global_rank ? '#' + s.global_rank : '—') +
+      statRow('Rounds in census', String(s.rounds_participated ?? '—')) +
+      statRow('Deploys', String(s.deploys ?? '—')) +
+      statRow('Lifetime deployed (chain)', solFmt(s.chain_lifetime_deployed_sol)) +
+      statRow('Deployed in census window', solFmt(s.window_deployed_sol)) +
+      statRow('Average deploy', solFmt(s.avg_deploy_sol)) +
+      statRow('Active days', String(s.active_days ?? '—')) +
+      statRow('Last round', String(s.last_round ?? '—')) +
+      '<div class="p-lbl">Top tiles (census window)</div>' +
+      '<div class="mine-tiles">' + (s.top_tiles || []).map((t) => '<span class="mine-tile">#' + t + '</span>').join('') + '</div>' +
+      '<div class="p-sec">Modelled — the census&rsquo;s estimate, not a claim record</div>' +
+      statRow('ORE won · MODELLED', (typeof s.modelled.ore_won === 'number' ? s.modelled.ore_won.toFixed(2) + ' ORE' : '—')) +
+      statRow('Net SOL excl. ORE · MODELLED', solFmt(s.modelled.net_sol_excl_ore)) +
+      statRow('Break-even ORE price · MODELLED', (typeof s.modelled.breakeven_ore_price_sol === 'number' ? s.modelled.breakeven_ore_price_sol.toFixed(3) + ' SOL' : '—'));
+  }
+  html += '<div class="mine-actions">' +
+    (inRecords ? '<button class="mine-btn" data-mine-find="1">Find my miner</button>' : '') +
+    '<button class="mine-btn ghost" data-mine-clear="1">Clear</button></div>' +
+    (inRecords
+      ? '<div class="p-fine">Your miner wears the teal ring and the teal name plate — gold is for favourites and taps, teal is you.</div>'
+      : '<div class="p-fine">Your miner joins the board at the next round he deploys in — the mark is applied at round open.</div>');
+  panelEl.innerHTML = html;
+  panelEl.scrollTop = st;
+}
+
 tabsEl.addEventListener('click', (e) => {
   if (!e.target || !e.target.closest) return;
   const b = e.target.closest('button[data-tab]');
@@ -309,6 +560,17 @@ tabsEl.addEventListener('click', (e) => {
 
 panelEl.addEventListener('click', (e) => {
   if (!e.target || !e.target.closest) return;
+  if (e.target.closest('[data-mine-set]')) {
+    const inp = document.getElementById('mine-input');
+    setMineWallet(inp ? inp.value : '');
+    return;
+  }
+  if (e.target.closest('[data-mine-connect]')) { connectMineWallet(); return; }
+  if (e.target.closest('[data-mine-clear]')) { clearMineWallet(); return; }
+  if (e.target.closest('[data-mine-find]')) {
+    if (mineWallet) { selectMiner(mineWallet); switchTab('pit'); }
+    return;
+  }
   const fav = e.target.closest('[data-fav]');
   if (fav) {
     toggleFav(fav.getAttribute('data-fav'));
@@ -336,8 +598,7 @@ function hideBanner() {
   bannerEl.style.opacity = '0';
 }
 
-async function playRound(name) {
-  const { events } = await loadFixtureRound(fetchJson, name);
+async function playEvents(events) {
   state = createRoundState();
   const player = new EventPlayer(events);
 
@@ -348,7 +609,8 @@ async function playRound(name) {
     if (ev.kind === 'round_open') {
       recordsById.clear();
       for (const m of ev.miners || []) recordsById.set(m.id, m);
-      scene.setMiners(ev.miners);
+      scene.setMiners(figuresFor(ev.miners || []));
+      applyMineMark();
       hideBanner();
     }
 
@@ -365,7 +627,9 @@ async function playRound(name) {
     updateFacts();
     if (openProfileId) renderProfile();
     updateBadges();
-    if (!panelEl.hidden) renderPanel();
+    // The mine tab's address input is never re-rendered out from under
+    // the viewer's fingers; every other panel is a live view on the fold.
+    if (!panelEl.hidden && !(activeTab === 'mine' && !mineWallet)) renderPanel();
   });
 
   player.play();
@@ -383,19 +647,81 @@ async function playRound(name) {
   });
 }
 
-updateBadges();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function loop() {
+async function fixtureLoop() {
   while (true) {
     for (const name of ROUND_ORDER) {
-      await playRound(name);
+      const { events } = await loadFixtureRound(fetchJson, name);
+      await playEvents(events);
     }
   }
 }
 
-loop().catch(err => {
-  showBanner('The mine is quiet — ' + err.message);
-});
+async function liveLoop() {
+  while (MODE === 'live') {
+    try { await refreshManifest(); } catch { /* keep last good */ }
+    if (feedState() === 'dead') break;
+    if (!feed.rounds || feed.roundsSnapshot !== feed.manifest.census_snapshot_id) {
+      try {
+        feed.rounds = await fetchJson(FEED_ORIGIN + '/p/rounds.json');
+        feed.roundsSnapshot = feed.manifest.census_snapshot_id;
+      } catch {
+        await sleep(5000);
+        continue;
+      }
+    }
+    const set = (feed.rounds && feed.rounds.rounds) || [];
+    const fresh = set.filter((r) => r.round > feed.lastPlayed);
+    const toPlay = fresh.length ? fresh : set;
+    for (const rd of toPlay) {
+      await playEvents(rd.events);
+      feed.lastPlayed = Math.max(feed.lastPlayed, rd.round);
+      updateFeedLine();
+      if (MODE !== 'live' || feedState() === 'dead') break;
+    }
+    if (feedState() === 'dead') break;
+    await sleep(3000);
+  }
+  // The feed died (data older than the manifest's own dead budget):
+  // fall back to the fixture loop, LABELLED — never pose as live.
+  MODE = 'fixture';
+  feedLost = true;
+  updateFeedLine();
+  fixtureLoop().catch((err) => showBanner('The mine is quiet — ' + err.message));
+}
+
+async function boot() {
+  updateBadges();
+  updateFeedLine();
+  if (mineWallet && !WALLET_RE.test(mineWallet)) mineWallet = null;
+  if (urlParams.has('fixture')) {
+    MODE = 'fixture';
+  } else {
+    try {
+      await refreshManifest();
+      if (feedState() === 'dead') {
+        MODE = 'fixture';
+        feedLost = true;
+      } else {
+        MODE = 'live';
+      }
+    } catch {
+      MODE = 'fixture';
+      feedLost = true;
+    }
+  }
+  updateFeedLine();
+  if (mineWallet) loadStanding();
+  setInterval(feedWatch, 30000);
+  if (MODE === 'live') {
+    liveLoop().catch((err) => showBanner('The mine is quiet — ' + err.message));
+  } else {
+    fixtureLoop().catch((err) => showBanner('The mine is quiet — ' + err.message));
+  }
+}
+
+boot();
 
 window.__quarry = {
   getState: () => state,
@@ -420,6 +746,23 @@ window.__quarry = {
   }),
   profileView: (id) => profiles.view(id),
   profileOpen: () => openProfileId,
+  mode: () => MODE,
+  feedInfo: () => ({
+    mode: MODE,
+    state: MODE === 'live' ? feedState() : 'fixture',
+    ageS: feedAgeS(),
+    feedLine: feedLineEl.textContent,
+    manifest: feed.manifest,
+    lastPlayed: feed.lastPlayed
+  }),
+  setMineWallet,
+  clearMineWallet,
+  mine: () => ({
+    wallet: mineWallet,
+    standing: mineStanding === undefined ? 'loading' : mineStanding,
+    view: mineWallet ? profiles.view(mineWallet) : null,
+    inRecords: mineWallet ? recordsById.has(mineWallet) : false
+  }),
   minerScreenPos: (id) => scene.minerScreenPos(id),
   tagScreenPos: (id) => scene.tagScreenPos(id),
   interaction: () => scene.interactionState()

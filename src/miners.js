@@ -195,7 +195,9 @@ export function createMiners(deps) {
   // The tag is a child of the figure, so it walks, bobs and stands with
   // him. Two canvas textures per miner (normal / selected-gold) are
   // drawn once at build; selection swaps the map.
-  function tagTexture(text, selected) {
+  function tagTexture(text, variant) {
+    const selected = variant === 's';
+    const mine = variant === 'm';
     const cv = document.createElement('canvas');
     cv.width = 512;
     cv.height = 112;
@@ -203,10 +205,10 @@ export function createMiners(deps) {
     g.beginPath();
     if (typeof g.roundRect === 'function') g.roundRect(6, 6, 500, 100, 30);
     else g.rect(6, 6, 500, 100);
-    g.fillStyle = selected ? 'rgba(34,25,8,0.88)' : 'rgba(10,8,6,0.66)';
+    g.fillStyle = selected ? 'rgba(34,25,8,0.88)' : mine ? 'rgba(6,30,28,0.88)' : 'rgba(10,8,6,0.66)';
     g.fill();
-    g.lineWidth = selected ? 5 : 3;
-    g.strokeStyle = selected ? 'rgba(232,179,61,0.95)' : 'rgba(232,217,189,0.28)';
+    g.lineWidth = selected || mine ? 5 : 3;
+    g.strokeStyle = selected ? 'rgba(232,179,61,0.95)' : mine ? 'rgba(45,212,191,0.95)' : 'rgba(232,217,189,0.28)';
     g.stroke();
     let size = 52;
     const font = (s) => `600 ${s}px ui-rounded, "Avenir Next", "Segoe UI", system-ui, sans-serif`;
@@ -217,7 +219,7 @@ export function createMiners(deps) {
     }
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillStyle = selected ? '#ffd76a' : '#f2ead8';
+    g.fillStyle = selected ? '#ffd76a' : mine ? '#5eead4' : '#f2ead8';
     g.fillText(text, 256, 60);
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -254,9 +256,16 @@ export function createMiners(deps) {
     pivot.add(handle, head);
     figure.add(pivot);
 
-    const tagName = (record.handle ? String(record.handle) : record.id) + '.skr';
-    const tagTexN = tagTexture(tagName, false);
-    const tagTexS = tagTexture(tagName, true);
+    // Plate identity: a record may carry its own plate text (record.tag
+    // — live census records show the short wallet address; no .skr
+    // suffix is claimed for a wallet whose name we do not know).
+    // Fixture records carry a handle and wear handle + '.skr'.
+    const tagName = record.tag
+      ? String(record.tag)
+      : (record.handle ? String(record.handle) : record.id) + '.skr';
+    const tagTexN = tagTexture(tagName, 'n');
+    const tagTexS = tagTexture(tagName, 's');
+    const tagTexM = tagTexture(tagName, 'm');
     const tag = new THREE.Sprite(new THREE.SpriteMaterial({
       map: tagTexN, transparent: true, depthWrite: false, opacity: 0.92
     }));
@@ -285,6 +294,7 @@ export function createMiners(deps) {
       tag,
       tagTexN,
       tagTexS,
+      tagTexM,
       phase,
       homeTile: null,
       slot: -1,
@@ -457,6 +467,7 @@ export function createMiners(deps) {
     }
 
     updateRing();
+    updateMineRing();
     updateBeacon(dtSec);
   }
 
@@ -490,15 +501,20 @@ export function createMiners(deps) {
 
   let selectedId = null;
 
-  function setSelected(id) {
-    selectedId = id || null;
-    ring.visible = !!(selectedId && byId.get(selectedId));
+  function refreshTags() {
     for (const m of miners) {
       if (!m.tag) continue;
       const sel = m.id === selectedId;
-      m.tag.material.map = sel ? m.tagTexS : m.tagTexN;
-      m.tag.renderOrder = sel ? 3 : 1;
+      const mine = m.id === mineId;
+      m.tag.material.map = sel ? m.tagTexS : mine ? m.tagTexM : m.tagTexN;
+      m.tag.renderOrder = sel ? 3 : mine ? 2 : 1;
     }
+  }
+
+  function setSelected(id) {
+    selectedId = id || null;
+    ring.visible = !!(selectedId && byId.get(selectedId));
+    refreshTags();
     // Every selection (figure tap, tag tap, leaderboard row, favourite
     // chip — all one mechanism) fires the beacon on the chosen miner.
     if (selectedId) {
@@ -565,11 +581,11 @@ export function createMiners(deps) {
     for (const m of miners) {
       if (!m.tag) continue;
       m.tag.visible = style.visible !== false;
-      const sel = m.id === selectedId;
+      const marked = m.id === selectedId || m.id === mineId;
       const rim = m.state === 'rim';
-      const f = baseScale * (sel ? 1.12 : 1) * (rim ? 0.72 : 1);
+      const f = baseScale * (marked ? 1.12 : 1) * (rim ? 0.72 : 1);
       m.tag.scale.set(1.48 * f, 0.32 * f, 1);
-      m.tag.material.opacity = sel ? 1 : baseOpacity * (rim ? 0.8 : 1);
+      m.tag.material.opacity = marked ? 1 : baseOpacity * (rim ? 0.8 : 1);
     }
   }
 
@@ -618,6 +634,45 @@ export function createMiners(deps) {
     ring.material.opacity = 0.65 + 0.3 * Math.sin(clock * 3.2);
   }
 
+  // ---- your-mine mark (live feed build, 2026-12-05) ----
+  // The viewer's own miner wears TEAL — a different mark from the gold
+  // selection ring and the gold favourite star, so the three can never
+  // be confused on a crowded board: gold = chosen/favourited, teal =
+  // yours. A teal ring under the figure + the teal plate variant.
+  const mineRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.20 * S, 0.26 * S, 40),
+    new THREE.MeshBasicMaterial({
+      color: 0x2dd4bf,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    })
+  );
+  mineRing.rotation.x = -Math.PI / 2;
+  mineRing.visible = false;
+  mineRing.raycast = () => {};
+  group.add(mineRing);
+  let mineId = null;
+
+  function setMine(id) {
+    mineId = id || null;
+    mineRing.visible = !!(mineId && byId.get(mineId));
+    refreshTags();
+  }
+
+  function updateMineRing() {
+    if (!mineId) return;
+    const m = byId.get(mineId);
+    if (!m) {
+      mineRing.visible = false;
+      return;
+    }
+    mineRing.visible = true;
+    mineRing.position.set(m.figure.position.x, m.figure.position.y + 0.015, m.figure.position.z);
+    mineRing.material.opacity = 0.7 + 0.3 * Math.sin(clock * 2.1);
+  }
+
   // World position of a miner's nameplate (verification + UI anchoring).
   function tagPosition(id) {
     const m = byId.get(id);
@@ -625,5 +680,5 @@ export function createMiners(deps) {
     return m.tag.getWorldPosition(new THREE.Vector3());
   }
 
-  return { group, setMiners, onDeploy, onRoundReset, update, snapshot, setSelected, figurePosition, updateRing, setTagStyle, pickTag, tagPosition, liveryFor: livery };
+  return { group, setMiners, onDeploy, onRoundReset, update, snapshot, setSelected, setMine, figurePosition, updateRing, setTagStyle, pickTag, tagPosition, liveryFor: livery };
 }
