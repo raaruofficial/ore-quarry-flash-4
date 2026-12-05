@@ -67,7 +67,7 @@ body {
 #facts-line {
   position: fixed;
   left: 50%;
-  bottom: 14px;
+  bottom: 68px;
   transform: translateX(-50%);
   white-space: nowrap;
   font-size: 13px;
@@ -89,7 +89,7 @@ body {
 #profile {
   position: fixed;
   left: 50%;
-  bottom: 52px;
+  bottom: 120px;
   transform: translateX(-50%);
   width: min(348px, calc(100dvw - 24px));
   max-height: min(62dvh, 560px);
@@ -235,4 +235,235 @@ body {
   font-size: 11px;
   line-height: 1.45;
   color: #8f8570;
+}
+
+/* App tab bar + leaderboard / favourites panels — in-house additions
+   (owner-directed, 2026-12-04). One app's navigation: PIT (the ambient
+   board, default) / LEADERBOARD (the round roster) / FAVOURITES (the
+   viewer's starred miners). Bottom bar, phone-first thumb zone. The
+   pit keeps living behind the panel; switching back to PIT restores
+   the untouched pit view. Chrome language matches the profile card:
+   near-black surfaces, the one gold (#e8b33d), muted (#aaa) labels. */
+#tabs {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  background: rgba(12, 9, 6, 0.95);
+  border-top: 1px solid rgba(232, 217, 189, 0.14);
+}
+
+#tabs button {
+  flex: 1;
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbbd9d;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 10px 4px;
+  border-radius: 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+#tabs button.on {
+  color: #ffd76a;
+  background: rgba(232, 179, 61, 0.1);
+  border-color: rgba(232, 179, 61, 0.35);
+}
+
+.badge {
+  background: #e8b33d;
+  color: #191104;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  letter-spacing: 0;
+}
+
+.badge.dim {
+  background: rgba(232, 217, 189, 0.16);
+  color: #e8d9bd;
+}
+
+#panel {
+  position: fixed;
+  z-index: 5;
+  left: 10px;
+  right: 10px;
+  top: 60px;
+  bottom: 120px;
+  background: rgba(13, 10, 7, 0.96);
+  border: 1px solid rgba(232, 217, 189, 0.16);
+  border-radius: 16px;
+  overflow-y: auto;
+  padding: 16px 14px 12px;
+  color: #f2ead8;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
+}
+
+#panel[hidden] {
+  display: none;
+}
+
+.lb-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.lb-title {
+  font-size: 20px;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.15;
+}
+
+.lb-count {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #e8b33d;
+  white-space: nowrap;
+}
+
+.lb-empty {
+  padding: 22px 10px;
+  text-align: center;
+  color: #aaaaaa;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.lb-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.lb-row:nth-child(odd) {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.lb-row.sel {
+  background: rgba(232, 179, 61, 0.12);
+  box-shadow: inset 2px 0 0 #e8b33d;
+}
+
+.lb-rank {
+  flex: 0 0 30px;
+  text-align: right;
+  font-weight: 800;
+  color: #e8b33d;
+  font-size: 14px;
+}
+
+.lb-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 700;
+  color: #ffffff;
+  font-size: 14.5px;
+  overflow-wrap: anywhere;
+}
+
+.lb-name small {
+  display: block;
+  color: #aaaaaa;
+  font-weight: 600;
+  font-size: 11px;
+  margin-top: 1px;
+}
+
+.lb-sol {
+  font-weight: 700;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+
+.star {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 217, 189, 0.22);
+  background: transparent;
+  color: #8f8570;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  align-self: center;
+}
+
+.star.on {
+  color: #ffd76a;
+  border-color: rgba(232, 179, 61, 0.6);
+}
+
+.fav-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 8px;
+}
+
+/* Portrait phones: one wide chip per row — names never break mid-token. */
+@media (max-width: 560px) {
+  .fav-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.fav-chip {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: #141414;
+  border: 1px solid rgba(232, 217, 189, 0.12);
+  border-radius: 12px;
+  padding: 10px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.fav-chip .p-ident {
+  width: 38px;
+  height: 38px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+
+.fav-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.fav-name {
+  font-weight: 700;
+  color: #ffffff;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.fav-sub {
+  color: #aaaaaa;
+  font-size: 11px;
+  margin-top: 2px;
+  line-height: 1.35;
 }

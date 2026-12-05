@@ -340,6 +340,7 @@ export function createMiners(deps) {
     }
 
     updateRing();
+    updateBeacon(dtSec);
   }
 
   function snapshot() {
@@ -381,6 +382,57 @@ export function createMiners(deps) {
       m.tag.material.map = sel ? m.tagTexS : m.tagTexN;
       m.tag.renderOrder = sel ? 3 : 1;
     }
+    // Every selection (figure tap, tag tap, leaderboard row, favourite
+    // chip — all one mechanism) fires the beacon on the chosen miner.
+    if (selectedId) {
+      beaconId = selectedId;
+      beaconT = 0;
+    }
+  }
+
+  // ---- selection beacon (in-house addition, owner-directed 2026-12-04)
+  // A brief gold light pillar on the selected miner: the unmissable cue
+  // that ties a leaderboard/favourite jump to one figure in a crowd.
+  // Presentation only; rises on selection, decays over ~2.4s, and
+  // follows the miner if he walks.
+  const beacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16 * S, 0.3 * S, 3.4, 20, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xffc85e,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    })
+  );
+  beacon.visible = false;
+  beacon.raycast = () => {};
+  group.add(beacon);
+  let beaconId = null;
+  let beaconT = 1;
+
+  function updateBeacon(dtSec) {
+    if (beaconId === null || beaconT >= 1) {
+      beacon.visible = false;
+      return;
+    }
+    const m = byId.get(beaconId);
+    if (!m) {
+      beacon.visible = false;
+      return;
+    }
+    beaconT = Math.min(1, beaconT + dtSec / 2.4);
+    const fade = Math.pow(1 - beaconT, 1.6);
+    beacon.visible = fade > 0.01;
+    beacon.position.set(
+      m.figure.position.x,
+      m.figure.position.y + 1.7,
+      m.figure.position.z
+    );
+    beacon.material.opacity = 0.55 * fade * (0.78 + 0.22 * Math.sin(clock * 22));
+    const s = 1 + 0.25 * Math.sin(beaconT * Math.PI);
+    beacon.scale.set(s, 1, s);
   }
 
   // Tag presentation driven by the scene each frame: scaleF tracks the

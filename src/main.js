@@ -1,6 +1,7 @@
 import { createRoundState, applyEvent, EventPlayer, loadFixtureRound, formatSol, formatOre } from './feed.js';
 import { createScene } from './scene.js';
 import { createProfileTracker } from './profile.js';
+import { createFavourites } from './favourites.js';
 
 const ROUND_ORDER = ['round-ordinary-1', 'round-ordinary-2', 'round-ordinary-3', 'round-crowded', 'round-motherlode'];
 
@@ -92,6 +93,9 @@ function renderProfile() {
         '<div class="p-sub">' + esc(record.id) +
           ' · <span class="p-rank">rank #' + record.global_rank + '</span></div>' +
       '</div>' +
+      '<button class="star' + (favourites.isFav(openProfileId) ? ' on' : '') +
+        '" data-fav="' + esc(openProfileId) + '" aria-label="Favourite this miner">' +
+        (favourites.isFav(openProfileId) ? '★' : '☆') + '</button>' +
       '<button class="p-close" data-close="1" aria-label="Close profile">&times;</button>' +
     '</div>' +
     '<div class="p-sec">Current round</div>' +
@@ -136,7 +140,13 @@ function closeProfile() {
 }
 
 profileEl.addEventListener('click', (e) => {
-  if (e.target && e.target.closest && e.target.closest('[data-close]')) closeProfile();
+  if (!e.target || !e.target.closest) return;
+  const fav = e.target.closest('[data-fav]');
+  if (fav) {
+    toggleFav(fav.getAttribute('data-fav'));
+    return;
+  }
+  if (e.target.closest('[data-close]')) closeProfile();
 });
 
 // THE selection entry point — canvas taps, leaderboard rows and
@@ -153,6 +163,162 @@ function selectMiner(id) {
 
 scene.setMinerTapHandler((id) => {
   selectMiner(id);
+});
+
+// ---- app tabs: leaderboard + favourites (owner-directed, 2026-12-04) --
+// One app's bottom tab bar: PIT (the ambient board, default) /
+// LEADERBOARD (the current round's roster) / FAVOURITES (the viewer's
+// starred miners). "In the round" is defined exactly: a miner with at
+// least one deploy in the current round per the profile fold — the
+// header count always equals the row count. Rows rank by this-round
+// deployed SOL (descending, miner id breaks ties deterministically).
+// The board is a live view on the same fold: it re-renders on every
+// event and resets at round_open (the fold's current-round map does).
+// A row/chip tap drives selectMiner — the ONE tap -> snap -> card
+// mechanism — and returns to the PIT tab so the jump is visible.
+const favourites = createFavourites();
+const tabsEl = document.getElementById('tabs');
+const panelEl = document.getElementById('panel');
+const tabBadgeEl = document.getElementById('tab-badge');
+const favBadgeEl = document.getElementById('fav-badge');
+let activeTab = 'pit';
+
+function roundRanks() {
+  const rows = [];
+  for (const [id, record] of recordsById) {
+    const v = profiles.view(id);
+    if (v.roundTiles > 0) rows.push({ id, record, sol: v.roundSol, wins: v.wins });
+  }
+  rows.sort((a, b) => (b.sol - a.sol) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return rows;
+}
+
+function updateBadges() {
+  const n = roundRanks().length;
+  tabBadgeEl.hidden = n === 0;
+  tabBadgeEl.textContent = String(n);
+  const f = favourites.list().length;
+  favBadgeEl.hidden = f === 0;
+  favBadgeEl.textContent = String(f);
+}
+
+function starBtn(id) {
+  const on = favourites.isFav(id);
+  return '<button class="star' + (on ? ' on' : '') + '" data-fav="' + esc(id) +
+    '" aria-label="' + (on ? 'Unfavourite' : 'Favourite') + ' this miner">' +
+    (on ? '★' : '☆') + '</button>';
+}
+
+function renderBoard() {
+  const rows = roundRanks();
+  const st = panelEl.scrollTop;
+  let html =
+    '<div class="lb-head"><div><div class="p-eyebrow">Leaderboard</div>' +
+    '<div class="lb-title">Round ' + (state.round === null ? '—' : state.round) + '</div></div>' +
+    '<div class="lb-count">' + rows.length + ' in round</div></div>';
+  if (!rows.length) {
+    html += '<div class="lb-empty">No deploys yet this round — the board fills as miners commit SOL.</div>';
+  }
+  rows.forEach((r, i) => {
+    html +=
+      '<div class="lb-row' + (r.id === openProfileId ? ' sel' : '') + '" data-miner="' + esc(r.id) + '">' +
+        '<div class="lb-rank">' + (i + 1) + '</div>' +
+        '<div class="lb-name">' + esc(r.record.handle) + '.skr' +
+          '<small>' + esc(r.id) +
+          (r.wins > 0 ? ' · ' + r.wins + (r.wins === 1 ? ' win' : ' wins') + ' this loop' : '') +
+          '</small></div>' +
+        '<div class="lb-sol">' + formatSol(r.sol) + ' SOL</div>' +
+        starBtn(r.id) +
+      '</div>';
+  });
+  html += '<div class="p-fine">Ranked by SOL deployed this round, from the same fold as the pit — nothing invented. Tap a row to jump to the miner: the camera snaps, his card opens, and he carries the ring, the gold tag and the beacon.</div>';
+  panelEl.innerHTML = html;
+  panelEl.scrollTop = st;
+}
+
+function renderFavs() {
+  const ranks = roundRanks();
+  const rankOf = new Map(ranks.map((r, i) => [r.id, i + 1]));
+  const solOf = new Map(ranks.map((r) => [r.id, r.sol]));
+  const st = panelEl.scrollTop;
+  const favRecords = favourites.list()
+    .map((id) => recordsById.get(id))
+    .filter((r) => !!r);
+  let html =
+    '<div class="lb-head"><div><div class="p-eyebrow">Favourites</div>' +
+    '<div class="lb-title">Your miners</div></div>' +
+    '<div class="lb-count">' + favRecords.length + ' starred</div></div>';
+  if (!favRecords.length) {
+    html += '<div class="lb-empty">No favourites yet.<br>Star a miner from the leaderboard or his profile card — your people will line up here.</div>';
+  } else {
+    html += '<div class="fav-grid">';
+    for (const record of favRecords) {
+      const liv = scene.liveryFor(record) || { torso: 0x888888, helmet: 0x555555 };
+      const initials = record.handle.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase();
+      const inRound = rankOf.has(record.id);
+      html +=
+        '<div class="fav-chip" data-miner="' + esc(record.id) + '">' +
+          '<div class="p-ident" style="background:linear-gradient(135deg,' +
+            hexCss(liv.torso) + ',' + hexCss(liv.helmet) + ')">' + esc(initials) + '</div>' +
+          '<div class="fav-meta"><div class="fav-name">' + esc(record.handle) + '.skr</div>' +
+          '<div class="fav-sub">' +
+            (inRound
+              ? '#' + rankOf.get(record.id) + ' this round · ' + formatSol(solOf.get(record.id)) + ' SOL'
+              : 'Not in this round') +
+          '</div></div>' +
+          starBtn(record.id) +
+        '</div>';
+    }
+    html += '</div>';
+  }
+  html += '<div class="p-fine">Favourites live on this device only (browser storage on this origin) and follow the miner across rounds and reloads. Tap a favourite to jump to him.</div>';
+  panelEl.innerHTML = html;
+  panelEl.scrollTop = st;
+}
+
+function renderPanel() {
+  if (activeTab === 'board') renderBoard();
+  else if (activeTab === 'favs') renderFavs();
+}
+
+function switchTab(name) {
+  activeTab = name === 'board' || name === 'favs' ? name : 'pit';
+  const buttons = tabsEl.querySelectorAll('button[data-tab]');
+  for (const b of buttons) b.classList.toggle('on', b.getAttribute('data-tab') === activeTab);
+  if (activeTab === 'pit') {
+    panelEl.hidden = true;
+    return;
+  }
+  panelEl.hidden = false;
+  renderPanel();
+}
+
+function toggleFav(id) {
+  if (!id) return;
+  favourites.toggle(id);
+  updateBadges();
+  if (openProfileId) renderProfile();
+  if (!panelEl.hidden) renderPanel();
+}
+
+tabsEl.addEventListener('click', (e) => {
+  if (!e.target || !e.target.closest) return;
+  const b = e.target.closest('button[data-tab]');
+  if (b) switchTab(b.getAttribute('data-tab'));
+});
+
+panelEl.addEventListener('click', (e) => {
+  if (!e.target || !e.target.closest) return;
+  const fav = e.target.closest('[data-fav]');
+  if (fav) {
+    toggleFav(fav.getAttribute('data-fav'));
+    return;
+  }
+  const row = e.target.closest('[data-miner]');
+  if (row) {
+    selectMiner(row.getAttribute('data-miner'));
+    switchTab('pit');
+  }
 });
 
 function updateFacts() {
@@ -198,6 +364,8 @@ async function playRound(name) {
 
     updateFacts();
     if (openProfileId) renderProfile();
+    updateBadges();
+    if (!panelEl.hidden) renderPanel();
   });
 
   player.play();
@@ -214,6 +382,8 @@ async function playRound(name) {
     requestAnimationFrame(step);
   });
 }
+
+updateBadges();
 
 async function loop() {
   while (true) {
@@ -240,6 +410,14 @@ window.__quarry = {
   openProfile,
   closeProfile,
   selectMiner,
+  switchTab,
+  toggleFav,
+  tabs: () => ({
+    active: activeTab,
+    board: roundRanks().map((r) => ({ id: r.id, sol: r.sol, wins: r.wins })),
+    favourites: favourites.list(),
+    favPersistent: favourites.isPersistent()
+  }),
   profileView: (id) => profiles.view(id),
   profileOpen: () => openProfileId,
   minerScreenPos: (id) => scene.minerScreenPos(id),
