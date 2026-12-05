@@ -523,14 +523,19 @@ export function createMiners(deps) {
     // playback rate through the close pause so the population
     // finishes settling onto the round's final standings.
     if (roundClosed) eventNow += dtSec;
-    // The hop-start budget refills on whichever clock advanced more:
-    // on a healthy display the render clock and the event clock agree;
-    // in a throttled renderer the event clock races ahead, and a
-    // render-only budget would strand the population mid-dispersal
-    // for minutes of wall time (observed in the motion rig).
+    // Effective step for PLACEMENT state (hop progress, spawn, pulse,
+    // hop budget): whichever clock advanced more. On a healthy
+    // display the render clock and the event clock agree; in a
+    // throttled renderer the event clock races ahead, and render-only
+    // progress would strand the population mid-dispersal for minutes
+    // of wall time (observed in the motion rig). Placement truth
+    // tracks event time exactly; only the pick-bob's phase stays on
+    // the render clock — smoothness is the degradable layer, facts
+    // are not.
     const evAdv = Math.max(0, eventNow - lastEventNow);
     lastEventNow = eventNow;
-    hopTokens = Math.min(HOP_MAX_LIVE, hopTokens + Math.max(dtSec, evAdv) * HOP_RATE);
+    const effDt = Math.max(dtSec, evAdv);
+    hopTokens = Math.min(HOP_MAX_LIVE, hopTokens + effDt * HOP_RATE);
 
     // Start due hops, longest-waiting first (desiredSince ascending),
     // within the board-wide budget.
@@ -553,11 +558,11 @@ export function createMiners(deps) {
 
     for (const m of miners) {
       if (m.state === 'dormant') continue;
-      m.pulseT += dtSec;
+      m.pulseT += effDt;
 
       if (m.state === 'hop' && m.hop) {
         const w = m.hop;
-        w.t += dtSec;
+        w.t += effDt;
         const p = w.dur > 0 ? Math.min(1, w.t / w.dur) : 1;
         m.figure.position.lerpVectors(w.from, w.to, p);
         m.figure.position.y = w.to.y + Math.sin(p * Math.PI) * w.apex;
@@ -596,13 +601,13 @@ export function createMiners(deps) {
       }
 
       if (m.cheerT > 0) {
-        m.cheerT = Math.max(0, m.cheerT - dtSec);
+        m.cheerT = Math.max(0, m.cheerT - effDt);
         y += Math.abs(Math.sin(time * 7 + m.phase)) * 0.075 * S;
         m.pivot.rotation.x = -2.1 + Math.sin(time * 7 + m.phase) * 0.25;
       }
 
       if (m.spawnT < 1) {
-        m.spawnT = Math.min(1, m.spawnT + dtSec / 0.38);
+        m.spawnT = Math.min(1, m.spawnT + effDt / 0.38);
         const e = 1 - Math.pow(1 - m.spawnT, 3);
         m.figure.scale.setScalar(0.55 + 0.45 * e);
         y += (1 - e) * 0.3;
