@@ -103,6 +103,7 @@ export function createMiners(deps) {
     const { torso, helmet, phase } = livery(record);
     const figure = new THREE.Group();
     figure.visible = true;
+    figure.userData.minerId = record.id;
 
     addBox(figure, geom.leg, mat(CHARCOAL), -0.035 * S, 0.055 * S, 0);
     addBox(figure, geom.leg, mat(CHARCOAL), 0.035 * S, 0.055 * S, 0);
@@ -278,6 +279,8 @@ export function createMiners(deps) {
         m.figure.position.y = m.rimPos.y + Math.sin(time * 2 + m.phase) * 0.006 * S;
       }
     }
+
+    updateRing();
   }
 
   function snapshot() {
@@ -290,5 +293,47 @@ export function createMiners(deps) {
     return out;
   }
 
-  return { group, setMiners, onDeploy, onRoundReset, update, snapshot };
+  // ---- selection ring (in-house addition, owner-directed 2026-12-04) ----
+  // A gold ring under the tapped miner so the figure on the board and the
+  // profile card on screen are recognisably the same miner.
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.17 * S, 0.215 * S, 40),
+    new THREE.MeshBasicMaterial({
+      color: 0xe8b33d,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.visible = false;
+  ring.raycast = () => {};
+  group.add(ring);
+
+  let selectedId = null;
+
+  function setSelected(id) {
+    selectedId = id || null;
+    ring.visible = !!(selectedId && byId.get(selectedId));
+  }
+
+  function figurePosition(id) {
+    const m = byId.get(id);
+    return m ? m.figure.position : null;
+  }
+
+  function updateRing() {
+    if (!selectedId) return;
+    const m = byId.get(selectedId);
+    if (!m) {
+      ring.visible = false;
+      return;
+    }
+    ring.visible = true;
+    ring.position.set(m.figure.position.x, m.figure.position.y + 0.02, m.figure.position.z);
+    ring.material.opacity = 0.65 + 0.3 * Math.sin(clock * 3.2);
+  }
+
+  return { group, setMiners, onDeploy, onRoundReset, update, snapshot, setSelected, figurePosition, updateRing, liveryFor: livery };
 }

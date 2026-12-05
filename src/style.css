@@ -75,3 +75,159 @@ body {
   pointer-events: none;
   user-select: none;
 }
+
+/* Miner profile card — in-house addition (owner-directed, 2026-12-04).
+   Styled after the Ore Pit cockpit card: near-black card (#111), the one
+   gold of record (#e8b33d), muted (#aaa) eyebrow labels, label/value
+   stat rows. Quiet chrome in the Quarry's own family — it floats above
+   the facts pill and never stops the ambient loop behind it. */
+#profile {
+  position: fixed;
+  left: 50%;
+  bottom: 52px;
+  transform: translateX(-50%);
+  width: min(348px, calc(100vw - 24px));
+  max-height: min(66vh, 560px);
+  overflow-y: auto;
+  background: rgba(17, 17, 17, 0.96);
+  border: 1px solid rgba(232, 179, 61, 0.38);
+  border-radius: 14px;
+  padding: 14px 16px 12px;
+  color: #f2ead8;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  z-index: 5;
+}
+
+#profile[hidden] {
+  display: none;
+}
+
+.p-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.p-ident {
+  flex: 0 0 auto;
+  width: 46px;
+  height: 46px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 16px;
+  color: rgba(0, 0, 0, 0.72);
+  letter-spacing: 0.04em;
+}
+
+.p-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.p-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #aaaaaa;
+}
+
+.p-handle {
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+.p-sub {
+  font-size: 12px;
+  color: #aaaaaa;
+  margin-top: 2px;
+}
+
+.p-rank {
+  color: #e8b33d;
+  font-weight: 700;
+}
+
+.p-close {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 217, 189, 0.22);
+  background: transparent;
+  color: #e8d9bd;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.p-sec {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #aaaaaa;
+}
+
+.p-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.p-row span {
+  color: #cbbd9d;
+}
+
+.p-row b {
+  color: #ffffff;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.p-lbl {
+  margin: 10px 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: #aaaaaa;
+}
+
+.p-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+}
+
+.p-cell {
+  aspect-ratio: 1;
+  border-radius: 4px;
+  background: #141414;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 600;
+  color: transparent;
+}
+
+.p-cell.on {
+  color: rgba(0, 0, 0, 0.78);
+}
+
+.p-fine {
+  margin-top: 12px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #8f8570;
+}

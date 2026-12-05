@@ -728,6 +728,75 @@ export function createScene(canvas) {
     fitCamera();
   }
 
+  // ---------------- miner picking (in-house addition, 2026-12-04) --------
+  // Tap/click a miner figure -> its profile. Raycasts are throttled to one
+  // per 120 ms (framework input hygiene); the ambient camera has no orbit
+  // controls, so a pointerdown is a tap by construction. A tap that hits
+  // no figure reports null (the caller treats it as tap-away).
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
+  let minerTapHandler = null;
+  let lastPickMs = -Infinity;
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!minerTapHandler) return;
+    const now = performance.now();
+    if (now - lastPickMs < 120) return;
+    lastPickMs = now;
+
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    pointerNdc.set(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    raycaster.setFromCamera(pointerNdc, camera);
+
+    const hits = raycaster.intersectObjects(miners.group.children, true);
+    let id = null;
+    for (const hit of hits) {
+      let obj = hit.object;
+      while (obj && !obj.userData.minerId) obj = obj.parent;
+      if (obj) {
+        id = obj.userData.minerId;
+        break;
+      }
+    }
+    minerTapHandler(id);
+  });
+
+  function setMinerTapHandler(fn) {
+    minerTapHandler = typeof fn === 'function' ? fn : null;
+  }
+
+  function setSelectedMiner(id) {
+    if (miners && typeof miners.setSelected === 'function') {
+      miners.setSelected(id);
+    }
+  }
+
+  function liveryFor(record) {
+    return miners && typeof miners.liveryFor === 'function'
+      ? miners.liveryFor(record)
+      : null;
+  }
+
+  const projectedV = new THREE.Vector3();
+
+  function minerScreenPos(id) {
+    if (!miners || typeof miners.figurePosition !== 'function') return null;
+    const pos = miners.figurePosition(id);
+    if (!pos) return null;
+    projectedV.copy(pos);
+    projectedV.y += 0.45;
+    projectedV.project(camera);
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: rect.left + (projectedV.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-projectedV.y * 0.5 + 0.5) * rect.height
+    };
+  }
+
   // ---------------- public API ----------------
   function setMiners(records) {
     if (miners && typeof miners.setMiners === 'function') {
@@ -747,6 +816,10 @@ export function createScene(canvas) {
     start,
     stop,
     resize,
-    snapshotHomes
+    snapshotHomes,
+    setMinerTapHandler,
+    setSelectedMiner,
+    liveryFor,
+    minerScreenPos
   };
 }
