@@ -74,7 +74,10 @@ function tileCenter(tile) {
 
 function rimPoint(i, n) {
   const x = n <= 1 ? 0 : -SPAN * 0.46 + (SPAN * 0.92) * (i / (n - 1));
-  return { x, y: -0.5, z: -(SPAN / 2 + 0.72) };
+  // INTEGRITY (2026-12-04): the queue stood at z=-6.54, past terrace
+  // 1's edge (half 6.52) — back feet hung over the drop. -6.37 keeps
+  // every foot on the terrace.
+  return { x, y: -0.5, z: -(SPAN / 2 + 0.55) };
 }
 
 export function createScene(canvas) {

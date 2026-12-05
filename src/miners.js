@@ -48,7 +48,95 @@ export function createMiners(deps) {
     if (a.fz !== b.fz) return a.fz - b.fz;
     return a.fx - b.fx;
   });
-  const slotOffsets = rawSlots.map(p => ({ x: p.fx * S, z: p.fz * S }));
+  const rawSlotOffsets = rawSlots.map(p => ({ x: p.fx * S, z: p.fz * S }));
+
+  // INTEGRITY (visual overhaul, owner-directed 2026-12-04): the SOL
+  // stack occupies the tile's (-0.52,-0.52) corner, footprint
+  // [-0.83,-0.21] on both axes. Four lattice slots fall inside it —
+  // miners assigned there stood INSIDE the stack blocks. Those four
+  // slots move to the stack-free side of the tile. The slot COUNT (25)
+  // and the centre-out assignment order are unchanged; which TILE a
+  // miner works and which slot index he is dealt are the placement
+  // law, and neither changes — only the four poisoned positions move.
+  const slotOffsets = rawSlotOffsets.filter((o) => !(o.x < -0.04 && o.z < -0.04));
+  slotOffsets.push(
+    { x: 0.88, z: 0.88 },
+    { x: 0.88, z: 0 },
+    { x: 0, z: 0.88 },
+    { x: 0.88, z: -0.88 }
+  );
+
+  // The walk surface under a point (mirrors scene.js's pit levels):
+  // tiles, then terrace 1 (the rim stands on it), then terrace 2.
+  const tileEdge = Math.abs(tileCenter(24).x) + S / 2; // 5.82
+  function surfaceYAt(x, z) {
+    const half = Math.max(Math.abs(x), Math.abs(z));
+    if (half <= tileEdge) return tileTopY;
+    if (half <= 6.52) return -0.5;
+    return -1.05;
+  }
+
+  // The stack footprint of a tile (scene.js: anchor -0.52, block 0.62).
+  function stackBox(tile) {
+    const c = tileCenter(tile);
+    return { x0: c.x - 0.83, x1: c.x - 0.21, z0: c.z - 0.83, z1: c.z - 0.21 };
+  }
+
+  // If the straight walk from->to would cut through a stack's blocks,
+  // bow the path around it: a waypoint pushed off the segment, on the
+  // side away from the stack centre. Only tiles with a homed miner
+  // (hence a standing stack) are tested, and only true crossings of
+  // the block footprint reroute — the common path is untouched.
+  function walkMidpoint(from, to, selfId) {
+    const occupied = new Set();
+    for (const m of miners) {
+      if (m.id !== selfId && m.homeTile !== null) occupied.add(m.homeTile);
+    }
+    for (const tile of occupied) {
+      const b = stackBox(tile);
+      const cx = (b.x0 + b.x1) / 2;
+      const cz = (b.z0 + b.z1) / 2;
+      // segment vs AABB (slab test, XZ plane)
+      const dx = to.x - from.x;
+      const dz = to.z - from.z;
+      let t0 = 0;
+      let t1 = 1;
+      let hit = true;
+      for (const [p, d, lo, hi] of [[from.x, dx, b.x0, b.x1], [from.z, dz, b.z0, b.z1]]) {
+        if (Math.abs(d) < 1e-9) {
+          if (p < lo || p > hi) { hit = false; break; }
+        } else {
+          let ta = (lo - p) / d;
+          let tb = (hi - p) / d;
+          if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
+          t0 = Math.max(t0, ta);
+          t1 = Math.min(t1, tb);
+          if (t0 > t1) { hit = false; break; }
+        }
+      }
+      if (!hit || t0 <= 0 || t0 >= 1) continue;
+      // closest point on the segment to the stack centre
+      const len2 = dx * dx + dz * dz;
+      const tc = len2 > 0 ? Math.max(0, Math.min(1, ((cx - from.x) * dx + (cz - from.z) * dz) / len2)) : 0;
+      const px = from.x + dx * tc;
+      const pz = from.z + dz * tc;
+      let nx = px - cx;
+      let nz = pz - cz;
+      const nl = Math.hypot(nx, nz);
+      if (nl < 1e-6) {
+        // segment passes through the centre: bow along the perpendicular
+        const il = 1 / Math.sqrt(len2 || 1);
+        nx = -dz * il;
+        nz = dx * il;
+      } else {
+        nx /= nl;
+        nz /= nl;
+      }
+      const push = (nl < 1e-6 ? 0 : nl) + 0.62;
+      return { x: cx + nx * push, z: cz + nz * push };
+    }
+    return null;
+  }
 
   const matCache = new Map();
   const mat = hex => {
@@ -268,11 +356,22 @@ export function createMiners(deps) {
 
     const target = slotWorld(tile, m.slot, m.overflow);
     const from = m.figure.position.clone();
-    const distance = from.distanceTo(target);
+    // INTEGRITY: if the straight line would cut through a standing
+    // stack, bow the walk around it (see walkMidpoint).
+    const midRaw = walkMidpoint(from, target, m.id);
+    const mid = midRaw ? new THREE.Vector3(midRaw.x, target.y, midRaw.z) : null;
+    let distance = from.distanceTo(target);
+    let midT = 0;
+    if (mid) {
+      const d1 = Math.hypot(mid.x - from.x, mid.z - from.z);
+      const d2 = Math.hypot(target.x - mid.x, target.z - mid.z);
+      distance = d1 + d2;
+      midT = distance > 0 ? d1 / distance : 0;
+    }
     const duration = Math.max(0.3, Math.min(2.2, distance / (1.6 * S)));
 
     m.state = 'walk';
-    m.walk = { from, to: target, t: 0, dur: duration };
+    m.walk = { from, mid, midT, to: target, t: 0, dur: duration };
     m.pivot.rotation.x = 0;
   }
 
@@ -312,9 +411,25 @@ export function createMiners(deps) {
           m.state = 'work';
           m.walk = null;
         } else {
-          m.figure.position.lerpVectors(w.from, w.to, progress);
-          const bob = Math.sin(progress * Math.PI * 6) * 0.012 * S;
-          m.figure.position.y = w.from.y + (w.to.y - w.from.y) * progress + bob;
+          if (w.mid && progress < w.midT) {
+            m.figure.position.lerpVectors(w.from, w.mid, progress / w.midT);
+          } else if (w.mid) {
+            m.figure.position.lerpVectors(w.mid, w.to, (progress - w.midT) / (1 - w.midT));
+          } else {
+            m.figure.position.lerpVectors(w.from, w.to, progress);
+          }
+          // INTEGRITY (owner's clipped-workers report, 2026-12-04):
+          // the old bob swung NEGATIVE (feet through the tile) and the
+          // height was a straight lerp from the rim (-0.5) to the tile
+          // (0), so a walker sank up to ~0.44 into the tile edge while
+          // crossing onto the board. Now the bob only rises, and the
+          // height never drops below the surface under his feet.
+          const bob = Math.abs(Math.sin(progress * Math.PI * 6)) * 0.012 * S;
+          const lerpY = w.from.y + (w.to.y - w.from.y) * progress;
+          m.figure.position.y = Math.max(
+            lerpY,
+            surfaceYAt(m.figure.position.x, m.figure.position.z)
+          ) + bob;
 
           const dx = w.to.x - w.from.x;
           const dz = w.to.z - w.from.z;
@@ -335,7 +450,9 @@ export function createMiners(deps) {
         m.figure.position.y = tileTopY + Math.max(0, s) * 0.006 * S;
       } else if (m.state === 'rim') {
         m.pivot.rotation.x = 0;
-        m.figure.position.y = m.rimPos.y + Math.sin(time * 2 + m.phase) * 0.006 * S;
+        // INTEGRITY: the rim idle bob also swung negative (feet through
+        // the terrace) — clamped to rise-only, like the work bob.
+        m.figure.position.y = m.rimPos.y + Math.max(0, Math.sin(time * 2 + m.phase)) * 0.006 * S;
       }
     }
 
