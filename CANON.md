@@ -57,6 +57,35 @@ the motion rig (`~/workspace/ore-intel/quarry/motion.js`, recorded
 round 498449 replay): population settles across all 25 tiles, max
 tile share ~9%, standing positions exactly stable, EMULATION-PROVEN.
 
+## Where the money reads (owner order 2026-12-05 13:58 PST)
+The gold-bar stacks are DELETED (owner: they "obscure the worker and
+tile view and serve no clear purpose"). The TILE ITSELF carries the
+weight now, and nothing rises between the viewer and a worker ever
+again. Two channels, both driven by the tile's SHARE of the round's
+deployed total (share, never raw lamports, so the read is comparable
+across rounds): (1) PLINTH — the tile slab itself rises by
+0.22 × heat(share) (≈1/5 of a figure's height at saturation), with
+an absolute cap of 0.30 world units even mid-flare (observed max
+0.255 across the proof runs; the slab grows under the figures'
+feet, feet track it exactly, the slab's base never leaves the
+terrace); (2) HEAT — the tile surface runs the HAUNT ramp at the
+same smoothed value. heat(share) = clamp01(share × 6.25): an
+average tile (4%) reads 0.25, a tile at 4× average saturates. The
+exact figure is text, not geometry: the facts line names the leader
+("Tile N leads · X SOL") and every tile's profile carries its own
+deployed SOL. At the close the winner's plinth flares (its rise
+holds at flare height, heat pinned at max, the existing gold burst
+fires from the tile's centre); losers' heat dies and their plinths
+sink with the round; a motherlode winner flares at full rate with
+the geyser. Proven by the stacks rig
+(`~/workspace/ore-intel/quarry/stacks.js`, recorded round 498449
+even + a crafted 46%-on-one-tile replay): 17/17 — rise never above
+0.255 in play, feet-on-plinth exact, even board uniform (heat
+spread 0.084, max plinth 0.062), lopsided tile saturated at heat
+1.00 with a 0.174 rise margin over the field, winner flare 1.00,
+losers sunk to a 0.012 median; frames reviewed to the last frame,
+EMULATION-PROVEN (fix ledger 284).
+
 ## What it is NOT
 - NOT a three-tenant app: the one-visual-three-tenants concept (Present /
   HAUNT / NIGHTSHIFT tabs) is SUPERSEDED for the Quarry (2026-12-04 ruling).
