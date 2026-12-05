@@ -41,8 +41,9 @@ live board DEVICE-FAILED on his phone — every miner piled on one
 tile, animations broken):** the figure system is now the Sim City
 standing population this file's ruling always described. The old
 model (rim queue + walk-to-tile on every deploy, designed at fixture
-scale of 48) is gone: a miner pops in standing on his first deploy's
-tile, works in place (pick cycle + deploy hop/pulse), and changes
+scale of 48) is gone: a miner rises in on his DESERVED tile (see
+Round lifecycle below), works in place (pick cycle + deploy
+hop/pulse), and changes
 tile only by one short hop when his deserved tile has been stable —
 deserved = his clearly dominant tile (>= 1.5x runner-up, >= 20% of
 his total) or, for the flat-spread majority who have no dominant
@@ -85,6 +86,41 @@ spread 0.084, max plinth 0.062), lopsided tile saturated at heat
 1.00 with a 0.174 rise margin over the field, winner flare 1.00,
 losers sunk to a 0.012 median; frames reviewed to the last frame,
 EMULATION-PROVEN (fix ledger 284).
+
+## Round lifecycle (owner catches 2026-12-05 14:58-59 PST)
+The two seams of a round are designed, not incidental. START: a
+miner used to pop in on his FIRST deploy's tile — and since most
+live miners sweep the board in order, the opening seconds piled the
+young population onto the sweep-start tiles ("They are starting on
+a tile also"). Now he stays off the board until his placement is
+meaningful — his 3rd deploy, the dominance rule's own minimum —
+and rises in directly on his deserved tile computed at that moment,
+with a ~0.45s grow-out-of-the-tile rise (feet planted, a breath of
+settle at the top). A miner whose 3rd deploy is slow in coming joins
+2.0 event-seconds after his first deploy instead (the fixture
+rounds are mostly 1-2-deploy miners), and anyone still unplaced at
+round close is placed for the ending. The steady-state hop law
+after the first placement is unchanged. END: round_close starts a
+phased closing sequence on the close clock — CELEBRATE 1.5s (winner
+flare + banner + cheer, the whole population standing) → HOLD 1.0s
+(the result reads) → EXIT 1.0s (the whole population sinks into
+their tiles and shrinks in unison while plinths sink and heat dies;
+the banner clears as the exit begins) → EMPTY 0.5s (a clean board)
+→ the next round rises in. The loop's inter-round wait lives INSIDE
+the sequence: the next round opens only when the close has settled,
+and the safety net is frame-counted (1500 frames post-finish),
+never wall-clock — a wall-clock cap can fire mid-round in a slow
+or throttled renderer and restart the loop over a live board.
+Proven by the seams rig (`~/workspace/ore-intel/quarry/seams.js`,
+recorded rounds 498449→498450 replayed under a pumped frame clock):
+29/29 — at +8s of each opening, 17-18 tiles occupied, max tile
+share 0.20 (the old opening put 23 of 25 standing miners on tile
+0); both boundaries run celebrate>hold>exit>empty>done with the
+full population (155/154) standing through celebrate+hold, a
+1.06-1.07 unit mean sink in the exit, 0 standing in the first
+empty frame, and the next round opening 0.4s (within a set) /
+2.8s (across the set break) after done; frames reviewed to the
+last frame, EMULATION-PROVEN (fix ledger 286).
 
 ## What it is NOT
 - NOT a three-tenant app: the one-visual-three-tenants concept (Present /

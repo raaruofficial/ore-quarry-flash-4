@@ -86,6 +86,50 @@ const MOVE_COOLDOWN_S = 1.5; // per-miner minimum between hops
 const HOP_RATE = 22;         // board-wide hop starts per second (cap)
 const HOP_MAX_LIVE = 26;     // board-wide hops in flight (cap)
 
+// ---------------------------------------------------------------------
+// ROUND LIFECYCLE — the seams (owner catches, live phone testing
+// 2026-12-05 14:58-59 PST: "They are starting on a tile also" / "The
+// round doesn't end cleanly").
+//
+// START: a miner used to pop in on his FIRST deploy's tile. Most live
+// miners sweep the board in order 0,1,2,..., so the opening seconds
+// concentrated the young population on the sweep-start tiles (at +8s
+// of round 498449, 23 of the 25 standing miners were on tile 0) and
+// the deserved-tile hops then spent the round's first half draining
+// the pile. Now a miner stays OFF the board until his placement is
+// meaningful — his 3rd deploy (the dominance rule's own minimum) —
+// and his first visible position is his DESERVED tile computed at
+// that moment (the same simulation, run offline over round 498449,
+// puts those miners on 18 tiles at +8s, max share 0.12). A miner
+// whose 3rd deploy is slow in coming (the small fixture rounds are
+// full of 1-2-deploy miners) joins POPIN_FALLBACK_S event-seconds
+// after his first deploy instead, on the best tile his fold so far
+// can name; a miner who never reaches either trigger is placed at
+// round close, so nobody who worked the round misses its ending.
+// The steady-state law after the first placement is unchanged
+// (MOVE_STABLE_S + cooldown + hop budget): the first placement has
+// NO stability window — it is computed, not queued for.
+//
+// END: round_close used to be a banner + a fixed 4s pause in main.js
+// and then a hard cut (every figure destroyed, every tile snapped to
+// zero) at the next round_open. The close is now a phased sequence
+// on the close clock, and the loop's inter-round wait lives INSIDE
+// it: CELEBRATE (flare + banner + cheer, population standing) ->
+// HOLD (the beat where the result reads) -> EXIT (the whole
+// population sinks away in unison while plinths sink and heat dies)
+// -> EMPTY (a brief clean board) -> the next round rises in. The
+// banner clears as the EXIT begins; nothing of the old round is
+// visible once the new one opens.
+// ---------------------------------------------------------------------
+const POPIN_MIN_DEPLOYS = DOM_MIN_DEPLOYS; // first placement at his 3rd deploy
+const POPIN_FALLBACK_S = 2.0;  // ...or this long (event clock) after his 1st
+const CLOSE_CELEBRATE_S = 1.5; // winner flare + banner + cheer
+const CLOSE_HOLD_S = 1.0;      // the held beat — the result reads
+const CLOSE_EXIT_S = 1.0;      // the population sinks away in unison
+const CLOSE_EMPTY_S = 0.5;     // the clean empty board
+const CLOSE_TOTAL_S = CLOSE_CELEBRATE_S + CLOSE_HOLD_S + CLOSE_EXIT_S + CLOSE_EMPTY_S;
+const CLOSE_EXIT_START = CLOSE_CELEBRATE_S + CLOSE_HOLD_S;
+
 export function createMiners(deps) {
   const { tileCenter, tileTopY, tileSize: S } = deps;
 
@@ -107,6 +151,11 @@ export function createMiners(deps) {
   let roundClosed = false;
   let hopTokens = HOP_MAX_LIVE;
   let hopsLive = 0;
+  // Close-sequence state (ROUND LIFECYCLE, above): closeT is seconds
+  // since round_close on the same effective clock update() runs on,
+  // so the sequence holds its timing even in a throttled renderer.
+  let closing = false;
+  let closeT = 0;
 
   const rawVals = [-0.312, -0.156, 0, 0.156, 0.312];
   const rawSlots = [];
@@ -351,6 +400,7 @@ export function createMiners(deps) {
       desired: null,       // his deserved tile, per the placement law
       desiredSince: 0,     // clock time the deserved tile last changed
       lastMoveAt: -Infinity,
+      firstDeployAt: null, // event-clock time of his first deploy
       // animation clocks (seconds, render clock)
       spawnT: 1,           // pop-in progress (1 = settled)
       pulseT: Infinity,    // time since his last deploy pulse
@@ -403,6 +453,28 @@ export function createMiners(deps) {
     return slotWorld(tile, m.slot, m.overflow);
   }
 
+  // A miner's first visible placement (ROUND LIFECYCLE, above): he
+  // rises in standing on his DESERVED tile — computed from his fold
+  // at this moment, never queued and never stability-gated. The
+  // fallback tile is only for the degenerate fold (no worked tile
+  // yet, e.g. zero-amount deploys): the tile of the deploy in hand.
+  function placeIn(m, fallbackTile) {
+    let tile = desiredTile(m);
+    if (tile === null || tile === undefined) tile = fallbackTile;
+    if (tile === null || tile === undefined) {
+      tile = m.worked.length ? m.worked[0] : 0;
+    }
+    const pos = placeOn(m, tile);
+    m.figure.position.copy(pos);
+    m.figure.rotation.y = Math.atan2(-pos.x, -pos.z);
+    m.figure.visible = true;
+    m.state = 'stand';
+    m.spawnT = 0;
+    m.desired = tile;
+    m.desiredSince = eventNow;
+    m.lastMoveAt = eventNow;
+  }
+
   function onDeploy(minerId, tile, amountLamports, tMs) {
     const m = byId.get(minerId);
     if (!m || !(tile >= 0 && tile < 25)) return;
@@ -421,19 +493,15 @@ export function createMiners(deps) {
     m.total += amount;
     m.deploys += 1;
     m.pulseT = 0;
+    if (m.deploys === 1) m.firstDeployAt = eventNow;
 
     if (m.state === 'dormant') {
-      // First deploy of the round: he pops in standing on this tile —
-      // a tile he works, by construction. No queue, no walk.
-      const pos = placeOn(m, tile);
-      m.figure.position.copy(pos);
-      m.figure.rotation.y = Math.atan2(-pos.x, -pos.z);
-      m.figure.visible = true;
-      m.state = 'stand';
-      m.spawnT = 0;
-      m.desired = tile;
-      m.desiredSince = eventNow;
-      m.lastMoveAt = eventNow;
+      // He stays off the board until his placement is meaningful:
+      // at his 3rd deploy he rises in on his DESERVED tile (ROUND
+      // LIFECYCLE, above). The slow-arrival fallback and the
+      // round-close straggler placement live in update() and
+      // onRoundClose() — nobody who works the round is left off it.
+      if (m.deploys >= POPIN_MIN_DEPLOYS) placeIn(m, tile);
       return;
     }
 
@@ -471,6 +539,8 @@ export function createMiners(deps) {
     eventNow = 0;
     lastEventNow = 0;
     roundClosed = false;
+    closing = false;
+    closeT = 0;
 
     for (const m of miners) {
       m.homeTile = null;
@@ -485,6 +555,7 @@ export function createMiners(deps) {
       m.desired = null;
       m.desiredSince = 0;
       m.lastMoveAt = -Infinity;
+      m.firstDeployAt = null;
       m.spawnT = 1;
       m.pulseT = Infinity;
       m.cheerT = 0;
@@ -497,13 +568,52 @@ export function createMiners(deps) {
 
   // Winning-tile miners celebrate IN PLACE at round close — hops and
   // a raised pick, on their own tile. Nobody relocates for a win.
+  // The close also STARTS the closing sequence (ROUND LIFECYCLE,
+  // above): stragglers — miners who worked the round but never
+  // reached a pop-in trigger — are placed now, so the population
+  // that celebrates and exits is the whole population that mined.
   function onRoundClose(winningTile) {
     roundClosed = true;
+    closing = true;
+    closeT = 0;
     for (const m of miners) {
+      if (m.state === 'dormant' && m.deploys >= 1) {
+        placeIn(m, m.worked.length ? m.worked[m.worked.length - 1] : 0);
+      }
       if (m.state !== 'dormant' && m.homeTile === winningTile) {
         m.cheerT = 2.6;
       }
     }
+  }
+
+  // The closing sequence's phase, from the close clock. 'open' is
+  // any time before round_close; 'done' is the settled end state
+  // main.js waits for before opening the next round.
+  function closePhase() {
+    if (!closing) return 'open';
+    if (closeT < CLOSE_CELEBRATE_S) return 'celebrate';
+    if (closeT < CLOSE_EXIT_START) return 'hold';
+    if (closeT < CLOSE_EXIT_START + CLOSE_EXIT_S) return 'exit';
+    if (closeT < CLOSE_TOTAL_S) return 'empty';
+    return 'done';
+  }
+
+  function closeSettled() {
+    return !closing || closeT >= CLOSE_TOTAL_S;
+  }
+
+  // Verification probe for the lifecycle: the seam state the rigs
+  // sample (phase + both clocks + how many figures stand).
+  function lifecycle() {
+    let standing = 0;
+    for (const m of miners) if (m.state !== 'dormant') standing += 1;
+    return {
+      phase: closePhase(),
+      closeT: Math.round(closeT * 100) / 100,
+      eventNow: Math.round(eventNow * 100) / 100,
+      standing,
+      closing
+    };
   }
 
   function update(dtSec) {
@@ -530,9 +640,29 @@ export function createMiners(deps) {
     const effDt = Math.max(dtSec, evAdv);
     hopTokens = Math.min(HOP_MAX_LIVE, hopTokens + effDt * HOP_RATE);
 
+    // The close clock (ROUND LIFECYCLE): advances on the same
+    // effective step as every other placement decision, so the
+    // closing sequence keeps its timing in a throttled renderer.
+    if (closing && closeT < CLOSE_TOTAL_S) closeT += effDt;
+    const phase = closePhase();
+    const exiting = phase === 'exit' || phase === 'empty' || phase === 'done';
+
+    // Slow-arrival pop-ins (ROUND LIFECYCLE): a miner whose 3rd
+    // deploy is slow in coming joins once his first deploy is
+    // POPIN_FALLBACK_S behind the event clock — the small fixture
+    // rounds are mostly 1-2-deploy miners and must not play to an
+    // empty board. He rises in on the best tile his fold can name.
+    for (const m of miners) {
+      if (m.state === 'dormant' && m.deploys >= 1 && m.firstDeployAt !== null
+        && eventNow - m.firstDeployAt >= POPIN_FALLBACK_S) {
+        placeIn(m, m.worked.length ? m.worked[m.worked.length - 1] : 0);
+      }
+    }
+
     // Start due hops, longest-waiting first (desiredSince ascending),
-    // within the board-wide budget.
-    if (hopTokens >= 1 && hopsLive < HOP_MAX_LIVE) {
+    // within the board-wide budget. No new hops once the EXIT begins:
+    // the population leaves from where it stands.
+    if (!exiting && hopTokens >= 1 && hopsLive < HOP_MAX_LIVE) {
       const due = [];
       for (const m of miners) {
         if (m.state === 'stand' && m.desired !== null && m.desired !== m.homeTile
@@ -552,6 +682,14 @@ export function createMiners(deps) {
     for (const m of miners) {
       if (m.state === 'dormant') continue;
       m.pulseT += effDt;
+
+      if (m.state === 'hop' && m.hop && exiting) {
+        // The EXIT takes him from wherever the hop has carried him:
+        // freeze in place and sink with everyone else.
+        m.state = 'stand';
+        m.hop = null;
+        hopsLive = Math.max(0, hopsLive - 1);
+      }
 
       if (m.state === 'hop' && m.hop) {
         const w = m.hop;
@@ -603,15 +741,39 @@ export function createMiners(deps) {
       }
 
       if (m.spawnT < 1) {
-        m.spawnT = Math.min(1, m.spawnT + effDt / 0.38);
+        // Pop-in is a RISE, not a teleport flash (ROUND LIFECYCLE):
+        // he grows out of his tile — the figure's origin is at his
+        // feet, so scaling plants him — over ~0.45s, with a breath
+        // of overshoot height mid-rise that settles as he lands.
+        m.spawnT = Math.min(1, m.spawnT + effDt / 0.45);
         const e = 1 - Math.pow(1 - m.spawnT, 3);
-        m.figure.scale.setScalar(0.55 + 0.45 * e);
-        y += (1 - e) * 0.3;
-      } else if (m.figure.scale.x !== 1) {
+        m.figure.scale.setScalar(0.3 + 0.7 * e);
+        y += Math.sin(m.spawnT * Math.PI) * 0.05 * S;
+      } else if (m.figure.scale.x !== 1 && !exiting) {
         m.figure.scale.setScalar(1);
       }
 
       m.figure.position.y = y;
+
+      if (exiting) {
+        // The EXIT (ROUND LIFECYCLE): every standing figure sinks
+        // into his tile and shrinks, in unison — the same progress
+        // for the whole population, read off the close clock, so
+        // the board empties as one gesture and is clean before the
+        // next round opens. At full progress he is parked dormant;
+        // his homeTile stays on the record (the round's standings
+        // remain readable through the seam).
+        const p = Math.min(1, Math.max(0, (closeT - CLOSE_EXIT_START) / CLOSE_EXIT_S));
+        const e = p * p * (3 - 2 * p); // smoothstep
+        m.figure.position.y = y - e * 1.25;
+        m.figure.scale.setScalar(Math.max(0.3, 1 - 0.7 * e));
+        if (p >= 1) {
+          m.state = 'dormant';
+          m.figure.visible = false;
+          m.figure.scale.setScalar(1);
+          m.figure.position.set(0, -50, 0);
+        }
+      }
     }
 
     updateRing();
@@ -842,5 +1004,5 @@ export function createMiners(deps) {
     return m.tag.getWorldPosition(new THREE.Vector3());
   }
 
-  return { group, setMiners, onDeploy, onRoundReset, onRoundClose, update, snapshot, setSelected, setMine, figurePosition, probe, updateRing, setTagStyle, pickTag, tagPosition, liveryFor: livery };
+  return { group, setMiners, onDeploy, onRoundReset, onRoundClose, update, snapshot, setSelected, setMine, figurePosition, probe, updateRing, setTagStyle, pickTag, tagPosition, liveryFor: livery, closePhase, closeSettled, lifecycle };
 }

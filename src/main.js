@@ -658,14 +658,49 @@ async function playEvents(events) {
 
   player.play();
 
+  // The inter-round wait lives INSIDE the closing sequence (ROUND
+  // LIFECYCLE, miners.js): the round resolves only when the event
+  // stream is finished AND the close sequence — celebrate, hold,
+  // exit, empty — has settled, so the next round_open can never cut
+  // the old round off mid-gesture. The banner clears as the EXIT
+  // begins (it never lingers into the next round).
+  //
+  // The safety net is FRAME-COUNTED, never wall-clock: it arms only
+  // once the stream has finished, and trips only after 1500 further
+  // frames without the close settling (the sequence needs ~240 at
+  // 60fps). A wall-clock cap armed any earlier can fire mid-round in
+  // a slow or throttled renderer — frames stretch, the round is
+  // still playing, and the loop restarts over a live board (caught
+  // by the seams rig in a starved headless run, 2026-12-05). Frame
+  // counting scales with the renderer itself: the net can only trip
+  // on a genuine seam bug, never on a slow device.
   await new Promise((resolve) => {
+    let done = false;
+    let settleFrames = 0;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
     const step = (now) => {
+      if (done) return;
       player.tick(now);
       if (player.finished) {
-        setTimeout(resolve, 4000);
-      } else {
-        requestAnimationFrame(step);
+        const phase = scene.closePhase();
+        if (phase === 'exit' || phase === 'empty' || phase === 'done') {
+          hideBanner();
+        }
+        if (scene.closeSettled()) {
+          finish();
+          return;
+        }
+        settleFrames += 1;
+        if (settleFrames > 1500) {
+          finish();
+          return;
+        }
       }
+      requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   });
@@ -789,6 +824,7 @@ window.__quarry = {
   }),
   minerScreenPos: (id) => scene.minerScreenPos(id),
   minerPos: (id) => scene.minerProbe(id),
+  lifecycle: () => scene.lifecycle(),
   tiles: () => scene.tileWeights(),
   tagScreenPos: (id) => scene.tagScreenPos(id),
   interaction: () => scene.interactionState()

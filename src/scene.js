@@ -472,11 +472,19 @@ export function createScene(canvas) {
     const winPulse = 0.6 + 0.4 * Math.sin(elapsed / 0.18);
     const blend = 1 - Math.exp(-6 * dt);
     const riseBlend = 1 - Math.exp(-5 * dt);
+    // The close sequence's EXIT (ROUND LIFECYCLE, miners.js): from
+    // the exit on, the whole board cools and sinks together — the
+    // winner's flare has had its celebrate + hold, and its plinth
+    // joins the field's sink so the board the next round opens on
+    // is already clean (no snap left for resetPit to make).
+    const closePhaseNow = miners && typeof miners.closePhase === 'function'
+      ? miners.closePhase() : 'open';
+    const exiting = closePhaseNow === 'exit' || closePhaseNow === 'empty' || closePhaseNow === 'done';
 
     for (let i = 0; i < tileSurfaces.length; i++) {
       const surf = tileSurfaces[i];
       const share = totalLamports > 0 ? surf.lamports / totalLamports : 0;
-      const target = shareHeat(share);
+      const target = exiting ? 0 : shareHeat(share);
       surf.shown += (target - surf.shown) * blend;
       if (surf.flash > 0) surf.flash = Math.max(0, surf.flash - dt * 2.2);
       if (surf.flare > 0) surf.flare = Math.max(0, surf.flare - dt * surf.flareRate);
@@ -488,7 +496,9 @@ export function createScene(canvas) {
       // terrace: scale about the centre, position compensating, so
       // only the TOP surface moves.
       let riseTarget;
-      if (heatState.settled) {
+      if (exiting) {
+        riseTarget = 0;
+      } else if (heatState.settled) {
         riseTarget = i === heatState.winner
           ? Math.min(PLINTH_FLARE_MAX, PLINTH_MAX * Math.max(surf.shown, 0.8) + surf.flare * 0.05)
           : 0;
@@ -518,6 +528,14 @@ export function createScene(canvas) {
           tint *= loseDim;
           intensity *= loseDim;
         }
+      }
+
+      if (exiting) {
+        // Cooling with the field: no winner override survives into
+        // the exit — the gold dies with the round.
+        tint = 0.38 * effHeat;
+        intensity = effHeat * 0.85 * breath + surf.flash * 0.9 + surf.flare * 1.1;
+        surf.material.emissive.copy(heatColor);
       }
 
       surf.material.color.copy(surf.baseColor).lerp(heatColor, tint);
@@ -1002,6 +1020,23 @@ export function createScene(canvas) {
     return miners && typeof miners.probe === 'function' ? miners.probe(id) : null;
   }
 
+  // Round-lifecycle passthroughs (ROUND LIFECYCLE, miners.js): the
+  // close sequence's phase + settled state, for main.js's inter-round
+  // wait and the proof rigs.
+  function closePhase() {
+    return miners && typeof miners.closePhase === 'function' ? miners.closePhase() : 'open';
+  }
+
+  function closeSettled() {
+    return miners && typeof miners.closeSettled === 'function' ? miners.closeSettled() : true;
+  }
+
+  function lifecycle() {
+    return miners && typeof miners.lifecycle === 'function'
+      ? miners.lifecycle()
+      : { phase: 'open', closeT: 0, eventNow: 0, standing: 0, closing: false };
+  }
+
   // Per-tile weight readout (concept rework, 2026-12-05): the
   // presentation state behind the plinth + heat, exposed for the
   // proof rigs — lamports are the scene's own counters, share is
@@ -1027,6 +1062,9 @@ export function createScene(canvas) {
     resize,
     snapshotHomes,
     minerProbe,
+    closePhase,
+    closeSettled,
+    lifecycle,
     tileWeights,
     setMinerTapHandler,
     setSelectedMiner,
