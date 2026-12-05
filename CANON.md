@@ -120,7 +120,7 @@ full population (155/154) standing through celebrate+hold, a
 1.06-1.07 unit mean sink in the exit, 0 standing in the first
 empty frame, and the next round opening 0.4s (within a set) /
 2.8s (across the set break) after done; frames reviewed to the
-last frame, EMULATION-PROVEN (fix ledger 286).
+last frame, EMULATION-PROVEN (fix ledger 288).
 
 ## What it is NOT
 - NOT a three-tenant app: the one-visual-three-tenants concept (Present /
