@@ -130,6 +130,7 @@ function openProfile(id) {
 function closeProfile() {
   openProfileId = null;
   scene.setSelectedMiner(null);
+  scene.clearFocus();
   profileEl.hidden = true;
   profileEl.innerHTML = '';
 }
@@ -138,9 +139,20 @@ profileEl.addEventListener('click', (e) => {
   if (e.target && e.target.closest && e.target.closest('[data-close]')) closeProfile();
 });
 
+// THE selection entry point — canvas taps, leaderboard rows and
+// favourite chips all drive selection through here, so there is exactly
+// one tap -> snap -> card mechanism in the app.
+function selectMiner(id) {
+  if (id && recordsById.has(id)) {
+    openProfile(id);
+    scene.focusMiner(id);
+  } else {
+    closeProfile();
+  }
+}
+
 scene.setMinerTapHandler((id) => {
-  if (id) openProfile(id);
-  else closeProfile();
+  selectMiner(id);
 });
 
 function updateFacts() {
@@ -227,7 +239,9 @@ window.__quarry = {
   }),
   openProfile,
   closeProfile,
+  selectMiner,
   profileView: (id) => profiles.view(id),
   profileOpen: () => openProfileId,
-  minerScreenPos: (id) => scene.minerScreenPos(id)
+  minerScreenPos: (id) => scene.minerScreenPos(id),
+  interaction: () => scene.interactionState()
 };

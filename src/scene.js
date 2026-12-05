@@ -297,23 +297,128 @@ export function createScene(canvas) {
       : TRIAL_DISTANCE * (ndcH / 1.92);
   }
 
-  function updateCamera(elapsed) {
-    const azOffset = (1.5 * Math.PI / 180) * Math.sin((elapsed * Math.PI * 2) / 90);
-    const distanceScale = 1 + 0.015 * Math.sin((elapsed * Math.PI * 2) / 120 + 1.3);
+  // ---------------- interaction camera state (snap overhaul) ---------
+  // In-house overhaul (owner-directed, 2026-12-04) of the whole
+  // tap -> snap -> card mechanism. ROOT CAUSE of the playtest bug: the
+  // build shipped no zoom of its own and never claimed the gestures, so
+  // the only zoom a phone user had was the BROWSER's page zoom — under
+  // which every position:fixed element (the profile card included) is
+  // rendered scaled by the zoom factor: at 2.6x the 348px card became
+  // ~905px wide on a 540px screen, its close button off-screen, the
+  // tapped miner nowhere in view ("gets enormous and fills the screen").
+  // The fix is one coherent system, implemented here + main.js + CSS:
+  //   * the app owns zoom (wheel + pinch on the canvas, clamped), and
+  //     the page can no longer be browser-zoomed (viewport meta +
+  //     touch-action:none), so the broken state is unreachable;
+  //   * tapping a miner SNAPS the camera to him: a desired-state model
+  //     (target point + distance) integrated with exponential damping —
+  //     monotone approach, overshoot is impossible by construction;
+  //   * the snap distance is clamped: FOCUS_ZOOM_F of the fitted
+  //     distance, and never closer than MIN_ZOOM_F; if the user has
+  //     already zoomed inside the focus distance the snap only re-aims
+  //     (a gentle settle — it never lunges in or pushes out);
+  //   * user input is supreme: wheel/pinch/drag rewrite the desired
+  //     state from the CURRENT state, so an in-flight snap is cancelled
+  //     or retargeted cleanly and never fights the user;
+  //   * in portrait the focus aim is biased below the miner so he
+  //     renders in the upper-middle of the frame, clear of the
+  //     bottom-docked profile card (constant DOM size at every zoom).
+  const HOME_TARGET = CAMERA_TARGET.clone();
+  const MIN_ZOOM_F = 0.4;    // closest legal distance, x fitted distance
+  const MAX_ZOOM_F = 1.75;   // farthest legal distance
+  const FOCUS_ZOOM_F = 0.52; // snap framing: miner at a bounded screen size
+  let zoomF = 1;             // user zoom factor (wheel / pinch)
+  let focusId = null;        // miner the camera is snapped to, if any
+  const desiredTarget = HOME_TARGET.clone();
+  const camTarget = HOME_TARGET.clone();
+  let camDist = 0;           // current distance (0 = uninitialised)
+  let driftFade = 1;         // ambient drift amplitude (fades while focused)
+
+  function clampZoomF(f) {
+    return Math.min(MAX_ZOOM_F, Math.max(MIN_ZOOM_F, f));
+  }
+
+  function setZoom(f) {
+    zoomF = clampZoomF(f);
+  }
+
+  function desiredDistance() {
+    // In focus the distance is the nearer of the user's zoom and the
+    // focus framing — already-closer stays closer (settle, never lurch).
+    if (focusId !== null) return baseDistance * Math.min(zoomF, FOCUS_ZOOM_F);
+    return baseDistance * zoomF;
+  }
+
+  function focusMiner(id) {
+    if (id) focusId = id;
+  }
+
+  function clearFocus() {
+    focusId = null;
+    desiredTarget.copy(HOME_TARGET);
+  }
+
+  function resetView() {
+    focusId = null;
+    zoomF = 1;
+    desiredTarget.copy(HOME_TARGET);
+  }
+
+  function interactionState() {
+    return {
+      mode: focusId !== null ? 'focus' : 'ambient',
+      focusId,
+      zoomF: Math.round(zoomF * 1000) / 1000,
+      dist: Math.round(camDist * 100) / 100,
+      fitDist: Math.round(baseDistance * 100) / 100,
+      target: [camTarget.x, camTarget.y, camTarget.z].map((v) => Math.round(v * 100) / 100)
+    };
+  }
+
+  function updateCamera(elapsed, dt) {
+    const step = Math.max(0, Math.min(typeof dt === 'number' ? dt : 0.016, 0.1));
+
+    if (focusId !== null && miners && typeof miners.figurePosition === 'function') {
+      const p = miners.figurePosition(focusId);
+      if (p) {
+        desiredTarget.copy(p);
+        desiredTarget.y += 0.15;
+        // Aim below the miner so he renders above screen centre, clear
+        // of the bottom-docked card. The bias is DISTANCE-AWARE (a
+        // fraction of the visible height at the current distance), so
+        // the miner holds the same screen position at every zoom —
+        // ~30% of frame height in portrait, ~40% in landscape.
+        const biasFrac = camera.aspect < 1 ? 0.26 : 0.1;
+        const visH = 2 * Math.max(camDist, 1) * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+        desiredTarget.y -= biasFrac * visH;
+      }
+    }
+
+    const dDist = desiredDistance();
+    if (camDist <= 0) camDist = dDist;
+    // Exponential damping: monotone, no overshoot, framerate-independent.
+    camTarget.lerp(desiredTarget, 1 - Math.exp(-4.2 * step));
+    camDist += (dDist - camDist) * (1 - Math.exp(-3.6 * step));
+    // Hard safety net: the distance can never leave the legal band.
+    camDist = Math.min(
+      baseDistance * MAX_ZOOM_F,
+      Math.max(baseDistance * MIN_ZOOM_F * 0.98, camDist)
+    );
+    driftFade += ((focusId !== null ? 0.25 : 1) - driftFade) * (1 - Math.exp(-2.5 * step));
+
+    const azOffset = (1.5 * Math.PI / 180) * Math.sin((elapsed * Math.PI * 2) / 90) * driftFade;
+    const distanceScale = 1 + 0.015 * Math.sin((elapsed * Math.PI * 2) / 120 + 1.3) * driftFade;
 
     const az = AZ_BASE + azOffset;
     const ce = Math.cos(EL_BASE);
-    const dx = Math.sin(az) * ce;
-    const dy = Math.sin(EL_BASE);
-    const dz = Math.cos(az) * ce;
-    const dist = baseDistance * distanceScale;
+    const dist = camDist * distanceScale;
 
     camera.position.set(
-      CAMERA_TARGET.x + dx * dist,
-      CAMERA_TARGET.y + dy * dist,
-      CAMERA_TARGET.z + dz * dist
+      camTarget.x + Math.sin(az) * ce * dist,
+      camTarget.y + Math.sin(EL_BASE) * dist,
+      camTarget.z + Math.cos(az) * ce * dist
     );
-    camera.lookAt(CAMERA_TARGET);
+    camera.lookAt(camTarget);
   }
 
   // ---------------- stack simulation ----------------
@@ -696,7 +801,7 @@ export function createScene(canvas) {
 
     fx.update(dt);
 
-    updateCamera(elapsed);
+    updateCamera(elapsed, dt);
     updateGovernor(dt, rawDt);
 
     renderer.render(scene, camera);
@@ -728,42 +833,139 @@ export function createScene(canvas) {
     fitCamera();
   }
 
-  // ---------------- miner picking (in-house addition, 2026-12-04) --------
-  // Tap/click a miner figure -> its profile. Raycasts are throttled to one
-  // per 120 ms (framework input hygiene); the ambient camera has no orbit
-  // controls, so a pointerdown is a tap by construction. A tap that hits
-  // no figure reports null (the caller treats it as tap-away).
+  // ---------------- gestures + miner picking (snap overhaul) ---------
+  // One input system for the canvas (see the camera-state comment above
+  // for the root cause this replaces). Gesture grammar:
+  //   tap        = exactly one pointer, <=10px travel, <=600ms, fires on
+  //                pointerUP — so a drag or a pinch can never misfire a
+  //                pick, and a tap trailing a zoom gesture is inert;
+  //   drag       = one pointer past 10px: grab-pan of the camera target,
+  //                clamped to the pit bowl; the first drag movement while
+  //                focused DETACHES the snap (the card/selection stay);
+  //   pinch      = two pointers: distance ratio drives the clamped zoom;
+  //                cancels any tap/pan candidacy;
+  //   wheel      = clamped zoom (preventDefault — the page never zooms);
+  //   double-tap on empty ground = reset view home (zoom 1, home target);
+  //   double-tap on a miner = the same focus as a single tap (idempotent).
+  // Picks raycast on the tap point (front-most figure wins — the
+  // raycaster returns nearest first) and are throttled to one per 60ms.
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
   let minerTapHandler = null;
   let lastPickMs = -Infinity;
 
-  canvas.addEventListener('pointerdown', (e) => {
-    if (!minerTapHandler) return;
-    const now = performance.now();
-    if (now - lastPickMs < 120) return;
-    lastPickMs = now;
-
+  function pickAt(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return null;
     pointerNdc.set(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
     );
     raycaster.setFromCamera(pointerNdc, camera);
-
     const hits = raycaster.intersectObjects(miners.group.children, true);
-    let id = null;
     for (const hit of hits) {
       let obj = hit.object;
       while (obj && !obj.userData.minerId) obj = obj.parent;
-      if (obj) {
-        id = obj.userData.minerId;
-        break;
-      }
+      if (obj) return obj.userData.minerId;
     }
-    minerTapHandler(id);
+    return null;
+  }
+
+  const pointers = new Map(); // pointerId -> session
+  let pinch = null;           // { d0, zoom0 }
+  let panSession = null;      // { downX, downY, tx, ty, tz }
+  let lastTap = { t: -Infinity, x: 0, y: 0 };
+
+  function handleTap(clientX, clientY) {
+    const now = performance.now();
+    if (now - lastPickMs < 60) return;
+    lastPickMs = now;
+    const id = pickAt(clientX, clientY);
+    const isDouble = now - lastTap.t < 380
+      && Math.hypot(clientX - lastTap.x, clientY - lastTap.y) < 28;
+    lastTap = { t: now, x: clientX, y: clientY };
+    if (id === null && isDouble) resetView();
+    if (minerTapHandler) minerTapHandler(id);
+  }
+
+  function panBy(session, dxPx, dyPx) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    // world units per screen pixel at the current distance
+    const wpp = (2 * camDist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / rect.height;
+    const rx = Math.cos(AZ_BASE);
+    const rz = -Math.sin(AZ_BASE);
+    const fx = -Math.sin(AZ_BASE);
+    const fz = -Math.cos(AZ_BASE);
+    desiredTarget.set(
+      THREE.MathUtils.clamp(session.tx - (rx * dxPx - fx * dyPx) * wpp, -9.5, 9.5),
+      session.ty,
+      THREE.MathUtils.clamp(session.tz - (rz * dxPx - fz * dyPx) * wpp, -9.5, 9.5)
+    );
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* noop */ }
+    pointers.set(e.pointerId, {
+      x: e.clientX, y: e.clientY,
+      downX: e.clientX, downY: e.clientY,
+      downT: performance.now(), moved: false
+    });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), zoom0: zoomF };
+      for (const s of pointers.values()) s.moved = true;
+      panSession = null;
+    }
   });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const s = pointers.get(e.pointerId);
+    if (!s) return;
+    s.x = e.clientX;
+    s.y = e.clientY;
+    if (Math.hypot(s.x - s.downX, s.y - s.downY) > 10) s.moved = true;
+    if (pinch && pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch.d0 > 0 && d > 0) setZoom((pinch.zoom0 * pinch.d0) / d);
+    } else if (pointers.size === 1 && s.moved) {
+      if (!panSession) {
+        panSession = {
+          downX: s.downX, downY: s.downY,
+          tx: desiredTarget.x, ty: desiredTarget.y, tz: desiredTarget.z
+        };
+        // First drag movement detaches an in-flight/tracking snap; the
+        // desired target already holds the current aim, so the pan
+        // continues from exactly where the camera was looking.
+        focusId = null;
+      }
+      panBy(panSession, s.x - panSession.downX, s.y - panSession.downY);
+    }
+  });
+
+  function endPointer(e) {
+    const s = pointers.get(e.pointerId);
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (!s || pointers.size > 0) return;
+    const wasPan = panSession !== null;
+    panSession = null;
+    if (!s.moved && !wasPan && performance.now() - s.downT < 600) {
+      handleTap(s.downX, s.downY);
+    }
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    setZoom(zoomF * Math.exp(e.deltaY * 0.0011));
+  }, { passive: false });
+
+  // iOS Safari's proprietary pinch gesture — never let it zoom the page.
+  canvas.addEventListener('gesturestart', (e) => e.preventDefault());
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   function setMinerTapHandler(fn) {
     minerTapHandler = typeof fn === 'function' ? fn : null;
@@ -820,6 +1022,10 @@ export function createScene(canvas) {
     setMinerTapHandler,
     setSelectedMiner,
     liveryFor,
-    minerScreenPos
+    minerScreenPos,
+    focusMiner,
+    clearFocus,
+    resetView,
+    interactionState
   };
 }
