@@ -177,7 +177,9 @@ function renderProfile() {
       '<div class="p-title">' +
         '<div class="p-eyebrow">Miner profile</div>' +
         '<div class="p-handle">' + esc(record.handle) + '</div>' +
-        '<div class="p-sub">' + esc(record.id) +
+        '<div class="p-sub">' + esc(record.id.length > 24
+          ? record.id.slice(0, 10) + '…' + record.id.slice(-8)
+          : record.id) +
           (record.global_rank ? ' · <span class="p-rank">rank #' + record.global_rank + '</span>' : '') +
           (openProfileId === mineWallet ? '<span class="mine-you">YOUR MINER</span>' : '') + '</div>' +
       '</div>' +
