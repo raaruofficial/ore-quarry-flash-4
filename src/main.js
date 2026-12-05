@@ -243,5 +243,6 @@ window.__quarry = {
   profileView: (id) => profiles.view(id),
   profileOpen: () => openProfileId,
   minerScreenPos: (id) => scene.minerScreenPos(id),
+  tagScreenPos: (id) => scene.tagScreenPos(id),
   interaction: () => scene.interactionState()
 };

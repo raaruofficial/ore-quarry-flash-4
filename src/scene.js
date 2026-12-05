@@ -371,7 +371,8 @@ export function createScene(canvas) {
       zoomF: Math.round(zoomF * 1000) / 1000,
       dist: Math.round(camDist * 100) / 100,
       fitDist: Math.round(baseDistance * 100) / 100,
-      target: [camTarget.x, camTarget.y, camTarget.z].map((v) => Math.round(v * 100) / 100)
+      target: [camTarget.x, camTarget.y, camTarget.z].map((v) => Math.round(v * 100) / 100),
+      qualityStage
     };
   }
 
@@ -804,6 +805,17 @@ export function createScene(canvas) {
     updateCamera(elapsed, dt);
     updateGovernor(dt, rawDt);
 
+    // .skr name tags: screen size tracks camera distance; the quality
+    // governor fades them (stage 1) and hides them (stage 2) before it
+    // touches any fact-bearing surface.
+    if (miners && typeof miners.setTagStyle === 'function') {
+      miners.setTagStyle({
+        scaleF: THREE.MathUtils.clamp(camDist / 30, 0.8, 1.45),
+        opacity: qualityStage >= 1 ? 0.55 : 0.92,
+        visible: qualityStage < 2
+      });
+    }
+
     renderer.render(scene, camera);
   }
 
@@ -861,6 +873,12 @@ export function createScene(canvas) {
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1
     );
+    // A tap on a miner's .skr nameplate is a tap on the miner (the tag
+    // is part of his presentation) — checked first, screen-space.
+    if (miners && typeof miners.pickTag === 'function') {
+      const tagId = miners.pickTag(pointerNdc, camera);
+      if (tagId) return tagId;
+    }
     raycaster.setFromCamera(pointerNdc, camera);
     const hits = raycaster.intersectObjects(miners.group.children, true);
     for (const hit of hits) {
@@ -999,6 +1017,18 @@ export function createScene(canvas) {
     };
   }
 
+  function tagScreenPos(id) {
+    if (!miners || typeof miners.tagPosition !== 'function') return null;
+    const pos = miners.tagPosition(id);
+    if (!pos) return null;
+    projectedV.copy(pos).project(camera);
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: rect.left + (projectedV.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-projectedV.y * 0.5 + 0.5) * rect.height
+    };
+  }
+
   // ---------------- public API ----------------
   function setMiners(records) {
     if (miners && typeof miners.setMiners === 'function') {
@@ -1026,6 +1056,7 @@ export function createScene(canvas) {
     focusMiner,
     clearFocus,
     resetView,
-    interactionState
+    interactionState,
+    tagScreenPos
   };
 }

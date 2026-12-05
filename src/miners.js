@@ -99,6 +99,44 @@ export function createMiners(deps) {
     return { torso, helmet, phase };
   }
 
+  // ---- .skr name tags (in-house addition, owner-directed 2026-12-04) --
+  // A billboarded nameplate over each miner's head carrying his .skr
+  // identity from the fixture record of record (handle + '.skr' — the
+  // same identity the profile card's ident block shows; a record with
+  // no handle falls back to its fixture id, never an invented name).
+  // The tag is a child of the figure, so it walks, bobs and stands with
+  // him. Two canvas textures per miner (normal / selected-gold) are
+  // drawn once at build; selection swaps the map.
+  function tagTexture(text, selected) {
+    const cv = document.createElement('canvas');
+    cv.width = 512;
+    cv.height = 112;
+    const g = cv.getContext('2d');
+    g.beginPath();
+    if (typeof g.roundRect === 'function') g.roundRect(6, 6, 500, 100, 30);
+    else g.rect(6, 6, 500, 100);
+    g.fillStyle = selected ? 'rgba(34,25,8,0.88)' : 'rgba(10,8,6,0.66)';
+    g.fill();
+    g.lineWidth = selected ? 5 : 3;
+    g.strokeStyle = selected ? 'rgba(232,179,61,0.95)' : 'rgba(232,217,189,0.28)';
+    g.stroke();
+    let size = 52;
+    const font = (s) => `600 ${s}px ui-rounded, "Avenir Next", "Segoe UI", system-ui, sans-serif`;
+    g.font = font(size);
+    while (g.measureText(text).width > 452 && size > 28) {
+      size -= 4;
+      g.font = font(size);
+    }
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = selected ? '#ffd76a' : '#f2ead8';
+    g.fillText(text, 256, 60);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
   function buildFigure(record, index, count) {
     const { torso, helmet, phase } = livery(record);
     const figure = new THREE.Group();
@@ -128,6 +166,24 @@ export function createMiners(deps) {
     pivot.add(handle, head);
     figure.add(pivot);
 
+    const tagName = (record.handle ? String(record.handle) : record.id) + '.skr';
+    const tagTexN = tagTexture(tagName, false);
+    const tagTexS = tagTexture(tagName, true);
+    const tag = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: tagTexN, transparent: true, depthWrite: false, opacity: 0.92
+    }));
+    // Height-staggered by roster index (4 levels): in the rim queue and
+    // in dense formations, neighbours' plates sit at different heights
+    // instead of colliding into one unreadable band.
+    tag.position.set(0, 1.14 + (index % 4) * 0.15, 0);
+    tag.scale.set(1.48, 0.32, 1);
+    tag.renderOrder = 1;
+    tag.userData.minerId = record.id;
+    // Picking is handled screen-space by pickTag() (deterministic for
+    // billboards); the sprite itself stays out of the figure raycast.
+    tag.raycast = () => {};
+    figure.add(tag);
+
     const rp = rimPoint(index, count);
     figure.position.set(rp.x, rp.y, rp.z);
     figure.rotation.y = Math.atan2(-rp.x, -rp.z);
@@ -138,6 +194,9 @@ export function createMiners(deps) {
       index,
       figure,
       pivot,
+      tag,
+      tagTexN,
+      tagTexS,
       phase,
       homeTile: null,
       slot: -1,
@@ -316,6 +375,61 @@ export function createMiners(deps) {
   function setSelected(id) {
     selectedId = id || null;
     ring.visible = !!(selectedId && byId.get(selectedId));
+    for (const m of miners) {
+      if (!m.tag) continue;
+      const sel = m.id === selectedId;
+      m.tag.material.map = sel ? m.tagTexS : m.tagTexN;
+      m.tag.renderOrder = sel ? 3 : 1;
+    }
+  }
+
+  // Tag presentation driven by the scene each frame: scaleF tracks the
+  // camera distance (tags hold a readable screen size across zoom),
+  // opacity/visible come from the quality governor (tags fade before
+  // facts do). The rim queue reads smaller/dimmer than deployed miners
+  // so 24 plates stay a population, not soup; the selected tag is
+  // always full-opacity, gold and slightly larger.
+  function setTagStyle(style) {
+    if (!style) return;
+    const baseScale = typeof style.scaleF === 'number' ? style.scaleF : 1;
+    const baseOpacity = typeof style.opacity === 'number' ? style.opacity : 0.92;
+    for (const m of miners) {
+      if (!m.tag) continue;
+      m.tag.visible = style.visible !== false;
+      const sel = m.id === selectedId;
+      const rim = m.state === 'rim';
+      const f = baseScale * (sel ? 1.12 : 1) * (rim ? 0.72 : 1);
+      m.tag.scale.set(1.48 * f, 0.32 * f, 1);
+      m.tag.material.opacity = sel ? 1 : baseOpacity * (rim ? 0.8 : 1);
+    }
+  }
+
+  // Screen-space tag pick: a tap on a nameplate selects its miner via
+  // the same path as a figure tap. Projects each tag's world centre and
+  // tests the tap point against the tag's projected bounds; the nearest
+  // matching tag wins.
+  const tagV = new THREE.Vector3();
+
+  function pickTag(ndc, camera) {
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+    let best = null;
+    let bestDist = Infinity;
+    for (const m of miners) {
+      if (!m.tag || !m.tag.visible) continue;
+      m.tag.getWorldPosition(tagV);
+      const dist = tagV.distanceTo(camera.position);
+      tagV.project(camera);
+      if (tagV.z > 1 || tagV.z < -1) continue;
+      const halfW = (m.tag.scale.x * 0.5) / (dist * tanV * camera.aspect);
+      const halfH = (m.tag.scale.y * 0.5) / (dist * tanV);
+      if (Math.abs(ndc.x - tagV.x) <= halfW && Math.abs(ndc.y - tagV.y) <= halfH) {
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = m.id;
+        }
+      }
+    }
+    return best;
   }
 
   function figurePosition(id) {
@@ -335,5 +449,12 @@ export function createMiners(deps) {
     ring.material.opacity = 0.65 + 0.3 * Math.sin(clock * 3.2);
   }
 
-  return { group, setMiners, onDeploy, onRoundReset, update, snapshot, setSelected, figurePosition, updateRing, liveryFor: livery };
+  // World position of a miner's nameplate (verification + UI anchoring).
+  function tagPosition(id) {
+    const m = byId.get(id);
+    if (!m || !m.tag) return null;
+    return m.tag.getWorldPosition(new THREE.Vector3());
+  }
+
+  return { group, setMiners, onDeploy, onRoundReset, update, snapshot, setSelected, figurePosition, updateRing, setTagStyle, pickTag, tagPosition, liveryFor: livery };
 }
