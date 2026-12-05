@@ -9,21 +9,37 @@ const GAP = 0.16;
 const PITCH = TILE + GAP; // 2.36
 const SPAN = 5 * TILE + 4 * GAP; // 11.64
 
-const BLOCK_H = 0.30;
-const BLOCK_STEP = 0.31;
-const BLOCK_MIN_SCALE = 0.15;
-const MAX_BLOCKS = 26;
-const LAMPORTS_PER_BLOCK = 7500000;
+// ---------------- tile weight: plinth + share heat ----------------
+// CONCEPT REWORK (owner order 2026-12-05 13:58 PST): the gold bar
+// stacks are GONE. They hid the workers and the tile surface, and as
+// an encoding they read as decoration — height in raw lamports has
+// no scale and no comparison anchor. The one true purpose of the
+// per-tile deployed-SOL visual is: at a glance, see WHERE THE MONEY
+// IS this round. The TILE ITSELF now carries that, two ways, both
+// driven by the tile's SHARE of the round's deployed total (share,
+// not raw lamports — a share reads the same in a 2 SOL round and a
+// 200 SOL round):
+//   * PLINTH: the tile slab rises. Rise = PLINTH_MAX * heat(share),
+//     hard-capped at PLINTH_MAX (0.22 world units, ~1/5 of a figure's
+//     height) — a figure standing on the heaviest tile in the round
+//     is still fully visible, feet to head, standing ON his tile.
+//   * HEAT: the tile surface warms on HAUNT's thermal ramp (below),
+//     heat(share) = clamp01(share * 25 / 4): a tile holding exactly
+//     the average share (1/25) sits at 0.25, twice average at 0.5,
+//     four times average saturates. Plinth and heat move together
+//     from the same smoothed value, so height and colour never argue.
+// The exact SOL figure lives one tap away (miner profile grid +
+// round-close banner) and in the facts line's leader readout.
+const PLINTH_MAX = 0.22;       // max plinth rise from share heat
+const PLINTH_FLARE_MAX = 0.30; // absolute cap incl. winner/motherlode flare
+const TILE_THICKNESS = 0.5;    // the tile slab's resting thickness
 
-const STACK_OFFSET = -0.52;
+function shareHeat(share) {
+  return Math.max(0, Math.min(1, (share * 25) / 4));
+}
 
 const AZ_BASE = (45 * Math.PI) / 180;
 const EL_BASE = (41 * Math.PI) / 180;
-
-const BASE_STACK_COLOR = 0xcc7a10;
-const BASE_EMISSIVE = 0xffb020;
-const BASE_EMISSIVE_INTENSITY = 1.6;
-const ASH_COLOR = 0x6e625a;
 
 // HAUNT Light's thermal ramp (ore-intel/light, haunt-light.html HEAT_STOPS):
 // cold navy -> blue -> green -> amber -> red hot. Mirrored verbatim so the
@@ -139,56 +155,30 @@ export function createScene(canvas) {
     mesh.position.set(c.x, -0.25, c.z);
     scene.add(mesh);
     tileSurfaces.push({
+      mesh,
       material: mat,
       baseColor: mat.color.clone(),
-      flash: 0,
-      shown: 0
+      lamports: 0,   // this tile's deployed total this round
+      flash: 0,      // deploy flash (HAUNT language)
+      shown: 0,      // smoothed share-heat 0..1 (drives heat + plinth)
+      rise: 0,       // smoothed plinth rise, world units
+      flare: 0,      // winner / motherlode flare 0..1
+      flareRate: 0.7 // flare decay per second while flare > 0
     });
   }
 
-  // ---------------- light stacks ----------------
-  const blockGeo = new THREE.BoxGeometry(0.62, BLOCK_H, 0.62);
-  const stacks = [];
+  // The round's deployed total + the plinth surface a figure stands
+  // on. Miners read this through the tileTopY dep (a function now,
+  // not the constant 0 the stack era passed): a standing figure's y
+  // is re-read from his tile every frame, so he rides his plinth as
+  // it eases up or sinks — feet on the surface at all times, and the
+  // rise is capped low enough that he is never hidden by it.
+  let totalLamports = 0;
 
-  for (let tile = 0; tile < 25; tile++) {
-    const c = tileCenter(tile);
-    const material = new THREE.MeshStandardMaterial({
-      color: BASE_STACK_COLOR,
-      emissive: BASE_EMISSIVE,
-      emissiveIntensity: BASE_EMISSIVE_INTENSITY,
-      roughness: 0.4,
-      metalness: 0.0
-    });
-
-    const group = new THREE.Group();
-    group.position.set(c.x + STACK_OFFSET, 0, c.z + STACK_OFFSET);
-
-    const blocks = [];
-    for (let k = 0; k < MAX_BLOCKS; k++) {
-      const block = new THREE.Mesh(blockGeo, material);
-      block.position.y = k * BLOCK_STEP + BLOCK_H / 2;
-      block.visible = false;
-      group.add(block);
-      blocks.push(block);
-    }
-
-    scene.add(group);
-
-    stacks.push({
-      tile,
-      group,
-      material,
-      blocks,
-      baseColor: new THREE.Color(BASE_STACK_COLOR),
-      lamports: 0,
-      target: 0,
-      displayed: 0,
-      vel: 0,
-      settle: null
-    });
+  function plinthTopY(tile) {
+    const surf = tileSurfaces[tile];
+    return surf ? surf.rise : 0;
   }
-
-  const ashColor = new THREE.Color(ASH_COLOR);
 
   // ---------------- shockwave ring ----------------
   const ringGeo = new THREE.RingGeometry(0.4, 0.55, 64);
@@ -237,7 +227,7 @@ export function createScene(canvas) {
 
   const miners = createMiners({
     tileCenter,
-    tileTopY: 0,
+    tileTopY: plinthTopY,
     tileSize: TILE,
     rimPoint
   });
@@ -432,89 +422,6 @@ export function createScene(canvas) {
     camera.lookAt(camTarget);
   }
 
-  // ---------------- stack simulation ----------------
-  function applyBlockVisual(stack) {
-    const d = stack.displayed;
-
-    for (let k = 0; k < MAX_BLOCKS; k++) {
-      const block = stack.blocks[k];
-      const grow = Math.min(1, d - k);
-
-      if (grow <= 0.004) {
-        if (block.visible) block.visible = false;
-        continue;
-      }
-
-      const sy = Math.max(BLOCK_MIN_SCALE, grow);
-      block.visible = true;
-      block.scale.set(1, sy, 1);
-      block.position.y = k * BLOCK_STEP + (BLOCK_H / 2) * sy;
-    }
-  }
-
-  function updateSettlement(stack, dt) {
-    const st = stack.settle;
-    if (!st) return;
-
-    st.t += dt;
-    const p = Math.min(1, st.t / st.dur);
-
-    if (st.mode === 'win') {
-      let k;
-      if (p <= 0.15) {
-        k = p / 0.15;
-      } else {
-        const fall = 1 - (p - 0.15) / 0.85;
-        k = fall * fall;
-      }
-      stack.material.color.copy(stack.baseColor);
-      stack.material.emissiveIntensity =
-        BASE_EMISSIVE_INTENSITY + (3.2 - BASE_EMISSIVE_INTENSITY) * k;
-
-      if (p >= 1) {
-        stack.material.emissiveIntensity = BASE_EMISSIVE_INTENSITY;
-        stack.settle = null;
-      }
-    } else {
-      const e = 1 - Math.pow(1 - p, 3);
-      stack.material.color.copy(stack.baseColor).lerp(ashColor, e);
-      stack.material.emissiveIntensity =
-        BASE_EMISSIVE_INTENSITY + (0.12 - BASE_EMISSIVE_INTENSITY) * e;
-
-      if (p >= 1) {
-        stack.material.emissiveIntensity = 0.12;
-        stack.settle = null;
-      }
-    }
-  }
-
-  function updateStacks(dt) {
-    const sub = 2;
-    const h = dt / sub;
-
-    for (let i = 0; i < stacks.length; i++) {
-      const stack = stacks[i];
-
-      for (let s = 0; s < sub; s++) {
-        const accel = (stack.target - stack.displayed) * 90 - stack.vel * 14;
-        stack.vel += accel * h;
-        stack.displayed += stack.vel * h;
-      }
-
-      if (stack.displayed < 0) {
-        stack.displayed = 0;
-        if (stack.vel < 0) stack.vel = 0;
-      }
-      if (stack.displayed > MAX_BLOCKS) {
-        stack.displayed = MAX_BLOCKS;
-        if (stack.vel > 0) stack.vel = 0;
-      }
-
-      applyBlockVisual(stack);
-      updateSettlement(stack, dt);
-    }
-  }
-
   function updateShockwave(dt) {
     if (!shock) return;
 
@@ -532,15 +439,20 @@ export function createScene(canvas) {
     }
   }
 
-  // ---------------- tile heat (HAUNT language) ----------------
-  // In-house addition (owner-directed, 2026-12-04): the tiles carry a heat
-  // map in HAUNT Light's language — per-tile deployed SOL normalised by the
-  // round's hottest tile (HAUNT's tileSol / max), coloured on HAUNT's
-  // thermal ramp, with HAUNT's deploy flash (set to 1 on a deploy, decaying
-  // at 2.2/s), a gentle breath on the glow, losers dimmed at reveal, and
-  // the winning tile pulsing gold on HAUNT's winner rhythm (sin(t / 0.18)).
-  // Presentation only: heat reads the scene's own per-tile lamports (the
-  // stacks' counters); the fold, placement and choreography are untouched.
+  // ---------------- tile heat + plinth (HAUNT language) ----------------
+  // In-house addition (owner-directed, 2026-12-04), reworked
+  // 2026-12-05 (see the concept note at the top of this file): the
+  // tiles carry a heat map in HAUNT Light's language — coloured on
+  // HAUNT's thermal ramp, with HAUNT's deploy flash (set to 1 on a
+  // deploy, decaying at 2.2/s), a gentle breath on the glow, losers
+  // dimmed at reveal, and the winning tile pulsing gold on HAUNT's
+  // winner rhythm (sin(t / 0.18)). The rework changes WHAT the heat
+  // measures: not lamports relative to the hottest tile, but the
+  // tile's SHARE of the round's deployed total — and the same
+  // smoothed share-heat also drives the tile's plinth rise, so the
+  // surface colour and the surface height are one fact stated twice.
+  // Presentation only: this reads the scene's own per-tile lamports;
+  // the fold, placement and choreography are untouched.
   const heatState = { settled: false, winner: -1, t: 0 };
   const heatColor = new THREE.Color();
 
@@ -553,35 +465,54 @@ export function createScene(canvas) {
   }
 
   function updateHeat(dt, elapsed) {
-    let maxLamports = 0;
-    for (let i = 0; i < stacks.length; i++) {
-      if (stacks[i].lamports > maxLamports) maxLamports = stacks[i].lamports;
-    }
-
     if (heatState.settled) heatState.t += dt;
     const loseDim = heatState.settled
       ? Math.max(0.08, 1 - heatState.t / 0.8)
       : 1;
     const winPulse = 0.6 + 0.4 * Math.sin(elapsed / 0.18);
+    const blend = 1 - Math.exp(-6 * dt);
+    const riseBlend = 1 - Math.exp(-5 * dt);
 
     for (let i = 0; i < tileSurfaces.length; i++) {
       const surf = tileSurfaces[i];
-      const target = maxLamports > 0 ? stacks[i].lamports / maxLamports : 0;
-      const blend = 1 - Math.exp(-6 * dt);
+      const share = totalLamports > 0 ? surf.lamports / totalLamports : 0;
+      const target = shareHeat(share);
       surf.shown += (target - surf.shown) * blend;
       if (surf.flash > 0) surf.flash = Math.max(0, surf.flash - dt * 2.2);
+      if (surf.flare > 0) surf.flare = Math.max(0, surf.flare - dt * surf.flareRate);
 
-      heatRamp(surf.shown, heatColor);
+      // ---- plinth: the tile slab itself rises with its share ----
+      // The winner's plinth stays up (and flares) through the close
+      // pause; losers' plinths sink back to the slab as their heat
+      // dies with the round. The slab's bottom never leaves the
+      // terrace: scale about the centre, position compensating, so
+      // only the TOP surface moves.
+      let riseTarget;
+      if (heatState.settled) {
+        riseTarget = i === heatState.winner
+          ? Math.min(PLINTH_FLARE_MAX, PLINTH_MAX * Math.max(surf.shown, 0.8) + surf.flare * 0.05)
+          : 0;
+      } else {
+        riseTarget = Math.min(PLINTH_FLARE_MAX, PLINTH_MAX * surf.shown + surf.flare * 0.05);
+      }
+      surf.rise += (riseTarget - surf.rise) * riseBlend;
+      if (riseTarget === 0 && surf.rise < 0.0005) surf.rise = 0;
+      surf.mesh.scale.y = 1 + surf.rise / TILE_THICKNESS;
+      surf.mesh.position.y = -TILE_THICKNESS / 2 + surf.rise / 2;
+
+      // ---- surface heat ----
+      const effHeat = Math.min(1, surf.shown + surf.flare * 0.35);
+      heatRamp(effHeat, heatColor);
       const breath = 0.88 + 0.12 * Math.sin((elapsed * Math.PI * 2) / 3.4 + i * 0.7);
 
-      let tint = 0.38 * surf.shown;
-      let intensity = surf.shown * 0.85 * breath + surf.flash * 0.9;
+      let tint = 0.38 * effHeat;
+      let intensity = effHeat * 0.85 * breath + surf.flash * 0.9 + surf.flare * 1.1;
       surf.material.emissive.copy(heatColor);
 
       if (heatState.settled) {
         if (i === heatState.winner) {
           tint = 0.38;
-          intensity = 0.7 + 1.3 * winPulse + surf.flash * 0.5;
+          intensity = 0.7 + 1.3 * winPulse + surf.flash * 0.5 + surf.flare * 0.8;
           surf.material.emissive.setHex(0xffb020);
         } else {
           tint *= loseDim;
@@ -604,28 +535,20 @@ export function createScene(canvas) {
     shockwave.material.opacity = 0;
     shockwave.scale.setScalar(1);
 
-    for (let i = 0; i < stacks.length; i++) {
-      const stack = stacks[i];
-      stack.lamports = 0;
-      stack.target = 0;
-      stack.displayed = 0;
-      stack.vel = 0;
-      stack.settle = null;
-      stack.material.color.copy(stack.baseColor);
-      stack.material.emissiveIntensity = BASE_EMISSIVE_INTENSITY;
-
-      for (let k = 0; k < stack.blocks.length; k++) {
-        stack.blocks[k].visible = false;
-      }
-    }
+    totalLamports = 0;
 
     heatState.settled = false;
     heatState.winner = -1;
     heatState.t = 0;
     for (let i = 0; i < tileSurfaces.length; i++) {
       const surf = tileSurfaces[i];
+      surf.lamports = 0;
       surf.flash = 0;
       surf.shown = 0;
+      surf.rise = 0;
+      surf.flare = 0;
+      surf.mesh.scale.y = 1;
+      surf.mesh.position.y = -TILE_THICKNESS / 2;
       surf.material.color.copy(surf.baseColor);
       surf.material.emissiveIntensity = 0;
     }
@@ -642,13 +565,10 @@ export function createScene(canvas) {
     const tile = ev.tile;
     if (!(tile >= 0 && tile < 25)) return;
 
-    const stack = stacks[tile];
     const amount = Number(ev.amount_lamports) || 0;
-    stack.lamports += amount;
+    tileSurfaces[tile].lamports += amount;
+    totalLamports += amount;
     tileSurfaces[tile].flash = 1;
-
-    const target = Math.round(stack.lamports / LAMPORTS_PER_BLOCK);
-    stack.target = Math.max(0, Math.min(MAX_BLOCKS, target));
 
     if (miners && typeof miners.onDeploy === 'function') {
       miners.onDeploy(ev.miner, tile, amount, ev.t);
@@ -662,14 +582,14 @@ export function createScene(canvas) {
     heatState.winner = winningTile;
     heatState.t = 0;
 
-    for (let i = 0; i < stacks.length; i++) {
-      const stack = stacks[i];
-      if (stack.tile === winningTile) {
-        stack.material.color.copy(stack.baseColor);
-        stack.settle = { mode: 'win', t: 0, dur: 1.2 };
-      } else {
-        stack.settle = { mode: 'lose', t: 0, dur: 0.8 };
-      }
+    // The winning tile FLARES (concept rework, 2026-12-05): its
+    // plinth pops toward the flare cap and its surface floods gold
+    // (updateHeat), on top of the existing celebration burst. Losers
+    // get no flare — their heat and plinths die with the round.
+    if (winningTile >= 0 && winningTile < 25) {
+      const w = tileSurfaces[winningTile];
+      w.flare = 1;
+      w.flareRate = 0.45;
     }
 
     // The winning tile's miners celebrate in place (presentation
@@ -680,11 +600,10 @@ export function createScene(canvas) {
 
     if (!(winningTile >= 0 && winningTile < 25)) return;
 
-    const winner = stacks[winningTile];
     const c = tileCenter(winningTile);
-    const originX = c.x + STACK_OFFSET;
-    const originZ = c.z + STACK_OFFSET;
-    const originY = winner.target * BLOCK_STEP;
+    const originX = c.x;
+    const originZ = c.z;
+    const originY = tileSurfaces[winningTile].rise + 0.15;
 
     for (let i = 0; i < 3; i++) {
       schedule(i * 0.12, function () {
@@ -709,9 +628,17 @@ export function createScene(canvas) {
     const tile = ev.tile;
     if (!(tile >= 0 && tile < 25)) return;
 
+    // The motherlode tile's flare is unmistakable (concept rework,
+    // 2026-12-05): full flare on the tile itself — plinth pops,
+    // surface floods hot — under the existing geyser + shockwave.
+    const surf = tileSurfaces[tile];
+    surf.flare = 1;
+    surf.flareRate = 0.7;
+
     const c = tileCenter(tile);
-    const gx = c.x + STACK_OFFSET;
-    const gz = c.z + STACK_OFFSET;
+    const gx = c.x;
+    const gz = c.z;
+    const gy = surf.rise + 0.12;
     const duration = 1.6;
     const interval = 0.09;
 
@@ -720,7 +647,7 @@ export function createScene(canvas) {
       schedule(delay, function () {
         fx.spawnBurst({
           x: gx,
-          y: 0.22,
+          y: gy,
           z: gz,
           count: GEYSER_BURST.count,
           color: GEYSER_BURST.color,
@@ -810,7 +737,6 @@ export function createScene(canvas) {
     elapsed += dt;
 
     updateTimers(dt);
-    updateStacks(dt);
     updateShockwave(dt);
     updateHeat(dt, elapsed);
 
@@ -1076,6 +1002,21 @@ export function createScene(canvas) {
     return miners && typeof miners.probe === 'function' ? miners.probe(id) : null;
   }
 
+  // Per-tile weight readout (concept rework, 2026-12-05): the
+  // presentation state behind the plinth + heat, exposed for the
+  // proof rigs — lamports are the scene's own counters, share is
+  // derived, rise/heat are the smoothed values actually rendered.
+  function tileWeights() {
+    return tileSurfaces.map((surf, tile) => ({
+      tile,
+      lamports: surf.lamports,
+      share: totalLamports > 0 ? surf.lamports / totalLamports : 0,
+      heat: Math.round(surf.shown * 1000) / 1000,
+      rise: Math.round(surf.rise * 1000) / 1000,
+      flare: Math.round(surf.flare * 1000) / 1000
+    }));
+  }
+
   resize();
 
   return {
@@ -1086,6 +1027,7 @@ export function createScene(canvas) {
     resize,
     snapshotHomes,
     minerProbe,
+    tileWeights,
     setMinerTapHandler,
     setSelectedMiner,
     setMineMiner,

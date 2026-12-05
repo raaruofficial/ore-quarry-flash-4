@@ -6,7 +6,7 @@
 // round fold and writes nothing to it — decoration only, animated on
 // wall-clock time. The board stays the hero: the world enriches the
 // frame edges and the rim, sits darker and lower-contrast than the
-// board's heat and light stacks, and reveals itself fully only on a
+// board's heat and plinths, and reveals itself fully only on a
 // wide pull-back.
 //
 // Textures: CC0 (ambientCG) — dirt Ground031, rock Rock037, metal

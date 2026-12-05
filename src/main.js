@@ -16,6 +16,7 @@ const bannerEl = document.getElementById('banner');
 const factRoundEl = document.getElementById('fact-round');
 const factMinersEl = document.getElementById('fact-miners');
 const factPotEl = document.getElementById('fact-pot');
+const factLeaderEl = document.getElementById('fact-leader');
 const profileEl = document.getElementById('profile');
 const feedLineEl = document.getElementById('feed-line');
 
@@ -591,6 +592,21 @@ function updateFacts() {
   factRoundEl.textContent = state.round === null ? '—' : String(state.round);
   factMinersEl.textContent = String((state.tiles || []).reduce((sum, tile) => sum + (tile.miner_count || 0), 0));
   factPotEl.textContent = formatSol(state.total_deployed_lamports) + ' SOL';
+  // Leader readout (concept rework, 2026-12-05): the plinth + heat
+  // show WHERE the money is comparatively; the exact figure for the
+  // tile carrying the round rides here — one number, for the leader
+  // only, from the fold (never the render state).
+  if (factLeaderEl) {
+    let leadTile = -1;
+    let leadLamports = 0;
+    for (let i = 0; i < (state.tiles || []).length; i++) {
+      const v = state.tiles[i].deployed_lamports || 0;
+      if (v > leadLamports) { leadLamports = v; leadTile = i; }
+    }
+    factLeaderEl.textContent = leadTile >= 0 && state.total_deployed_lamports > 0
+      ? ' · Tile ' + leadTile + ' leads · ' + formatSol(leadLamports) + ' SOL'
+      : '';
+  }
 }
 
 function showBanner(text) {
@@ -769,6 +785,7 @@ window.__quarry = {
   }),
   minerScreenPos: (id) => scene.minerScreenPos(id),
   minerPos: (id) => scene.minerProbe(id),
+  tiles: () => scene.tileWeights(),
   tagScreenPos: (id) => scene.tagScreenPos(id),
   interaction: () => scene.interactionState()
 };

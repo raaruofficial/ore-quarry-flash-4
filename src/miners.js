@@ -122,27 +122,25 @@ export function createMiners(deps) {
   });
   const rawSlotOffsets = rawSlots.map(p => ({ x: p.fx * S, z: p.fz * S }));
 
-  // INTEGRITY (visual overhaul, owner-directed 2026-12-04): the SOL
-  // stack occupies the tile's (-0.52,-0.52) corner, footprint
-  // [-0.83,-0.21] on both axes. Four lattice slots fall inside it —
-  // miners assigned there stood INSIDE the stack blocks. Those four
-  // slots move to the stack-free side of the tile. The slot COUNT (25)
-  // and the centre-out assignment order are unchanged; which TILE a
-  // miner works and which slot index he is dealt are the placement
-  // law, and neither changes — only the four poisoned positions move.
-  const slotOffsets = rawSlotOffsets.filter((o) => !(o.x < -0.04 && o.z < -0.04));
-  slotOffsets.push(
-    { x: 0.88, z: 0.88 },
-    { x: 0.88, z: 0 },
-    { x: 0, z: 0.88 },
-    { x: 0.88, z: -0.88 }
-  );
+  // SLOT GEOMETRY (concept rework, owner order 2026-12-05): the full
+  // natural 5x5 lattice is back. In the stack era four lattice slots
+  // were displaced to the tile's far side because the gold bar stack
+  // occupied the (-0.52,-0.52) corner and miners dealt those slots
+  // stood INSIDE the blocks; the stack is gone, so the displacement
+  // and the footprint clamp die with it. The slot COUNT (25) and the
+  // centre-out assignment order are unchanged; which TILE a miner
+  // works and which slot index he is dealt are the placement law, and
+  // neither changes — only the four positions the stack poisoned
+  // return to their lattice points, and the whole tile (including
+  // its centre) is the population's again.
+  const slotOffsets = rawSlotOffsets;
 
   // A figure's world spot on a tile. Overflow (more miners standing on
   // one tile than the 25 lattice slots) spirals out by the golden
   // angle ON the same tile — never a shared point, never another tile:
-  // the position is clamped into the tile's own square, clear of the
-  // stack footprint.
+  // the position is clamped into the tile's own square. The y is the
+  // tile's CURRENT plinth top (tileTopY is a function since the
+  // concept rework): a figure stands on the risen tile, never in it.
   function slotWorld(tile, slot, overflow) {
     const c = tileCenter(tile);
     const off = slotOffsets[slot] || { x: 0, z: 0 };
@@ -155,12 +153,7 @@ export function createMiners(deps) {
     const m = S / 2 - 0.16;
     x = Math.max(c.x - m, Math.min(c.x + m, x));
     z = Math.max(c.z - m, Math.min(c.z + m, z));
-    // keep him out of the stack's blocks (footprint [-0.83,-0.21]^2)
-    if (x < c.x - 0.14 && z < c.z - 0.14) {
-      if ((c.x - 0.14) - x < (c.z - 0.14) - z) x = c.x - 0.14;
-      else z = c.z - 0.14;
-    }
-    return new THREE.Vector3(x, tileTopY, z);
+    return new THREE.Vector3(x, tileTopY(tile), z);
   }
 
   function assignSlot(tile) {
@@ -588,7 +581,10 @@ export function createMiners(deps) {
       // state === 'stand': ambient work in place. The pickaxe cycle is
       // the fixture-proven one; his own deploy adds a hop/pulse and a
       // strike accent on top — motion at his spot, never relocation.
-      let y = tileTopY;
+      // His feet ride his tile's plinth: y is re-read from the tile
+      // every frame (concept rework, 2026-12-05), so as the tile
+      // eases up under the round's weight he rises with it.
+      let y = tileTopY(m.homeTile);
       const s = Math.sin(time * 2.4 + m.phase);
       m.pivot.rotation.x = -0.5 + s * 0.45;
       y += Math.max(0, s) * 0.006 * S;
