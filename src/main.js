@@ -192,7 +192,7 @@ function renderProfile() {
     statRow('Deployed this round', formatSol(v.roundSol) + ' SOL') +
     statRow('Share of round', share.toFixed(1) + '%') +
     statRow('Tiles working', v.roundTiles + ' of 25') +
-    statRow('Standing on', home ? 'tile ' + home.tile : 'the rim') +
+    statRow('Standing on', home ? 'tile ' + home.tile : 'not yet deployed this round') +
     '<div class="p-sec">In the pit — this loop</div>' +
     statRow('Deploys', String(v.deploys)) +
     statRow('SOL deployed', formatSol(v.sol) + ' SOL') +
@@ -418,12 +418,14 @@ try { mineWallet = window.localStorage.getItem(MINE_KEY) || null; } catch { mine
 const WALLET_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 function figuresFor(records) {
-  const figs = records.filter((r) => r.figure !== false);
-  if (mineWallet) {
-    const mine = records.find((r) => r.id === mineWallet);
-    if (mine && !figs.includes(mine)) figs.push(mine);
-  }
-  return figs;
+  // The standing-population model (2026-12-05 overhaul) renders the
+  // FULL round roster: every miner in the round stands on a tile he
+  // works. The payload's per-record `figure` flag was the old
+  // fixture-scale model's 48-figure render cap — a presentation
+  // budget, not data — and the presentation no longer honours it as a
+  // cap (the payload itself is untouched). The your-mine record is in
+  // the roster whenever the wallet is in the round.
+  return records.slice();
 }
 
 function applyMineMark() {
@@ -766,6 +768,7 @@ window.__quarry = {
     inRecords: mineWallet ? recordsById.has(mineWallet) : false
   }),
   minerScreenPos: (id) => scene.minerScreenPos(id),
+  minerPos: (id) => scene.minerProbe(id),
   tagScreenPos: (id) => scene.tagScreenPos(id),
   interaction: () => scene.interactionState()
 };

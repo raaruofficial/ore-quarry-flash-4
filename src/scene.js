@@ -651,7 +651,7 @@ export function createScene(canvas) {
     stack.target = Math.max(0, Math.min(MAX_BLOCKS, target));
 
     if (miners && typeof miners.onDeploy === 'function') {
-      miners.onDeploy(ev.miner, tile);
+      miners.onDeploy(ev.miner, tile, amount, ev.t);
     }
   }
 
@@ -670,6 +670,12 @@ export function createScene(canvas) {
       } else {
         stack.settle = { mode: 'lose', t: 0, dur: 0.8 };
       }
+    }
+
+    // The winning tile's miners celebrate in place (presentation
+    // overhaul, 2026-12-05) — nobody relocates for a win.
+    if (miners && typeof miners.onRoundClose === 'function') {
+      miners.onRoundClose(winningTile);
     }
 
     if (!(winningTile >= 0 && winningTile < 25)) return;
@@ -809,7 +815,14 @@ export function createScene(canvas) {
     updateHeat(dt, elapsed);
 
     if (miners && typeof miners.update === 'function') {
-      miners.update(dt);
+      // Figure animation is wall-clock-true (presentation overhaul,
+      // 2026-12-05): the clamped dt would run every figure motion in
+      // slow motion whenever the frame rate drops (a 0.6s hop taking
+      // 12 frames at any fps), stranding the standing population
+      // mid-dispersal on exactly the weak devices the governor exists
+      // for. Miners' motions are bounded interpolations, so a larger
+      // step is safe: at low fps they get choppy, never slow.
+      miners.update(Math.min(rawDt, 0.25));
     }
 
     fx.update(dt);
@@ -1059,6 +1072,10 @@ export function createScene(canvas) {
     return miners.snapshot();
   }
 
+  function minerProbe(id) {
+    return miners && typeof miners.probe === 'function' ? miners.probe(id) : null;
+  }
+
   resize();
 
   return {
@@ -1068,6 +1085,7 @@ export function createScene(canvas) {
     stop,
     resize,
     snapshotHomes,
+    minerProbe,
     setMinerTapHandler,
     setSelectedMiner,
     setMineMiner,

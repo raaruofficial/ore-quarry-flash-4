@@ -27,14 +27,86 @@ function lerpAngle(a, b, t) {
   return a + d * t;
 }
 
+// Deterministic string hash (FNV-1a) — a miner's spread home is a
+// function of his identity alone, so the same wallet tends to hold the
+// same ground round after round, the way a Sim City resident keeps his
+// plot. No Math.random anywhere in placement: the board is a function
+// of the round's events and nothing else.
+function hashId(id) {
+  let h = 0x811c9dc5;
+  const s = String(id);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+// ---------------------------------------------------------------------
+// PLACEMENT LAW — the standing population (presentation overhaul,
+// owner order 2026-12-05, replacing the rim-queue + walk-to-tile model
+// that DEVICE-FAILED on the owner's phone the same day).
+//
+// The owner's ruling (2026-12-04, CANON): miner placement LIKE SIM
+// CITY — the population placed on tiles with structure, almost
+// one-to-one: each miner a figure STANDING on a tile it works,
+// distributed as a population across the board, NOT clustered at the
+// rim. There is no rim queue and no per-deploy walking. A miner:
+//
+//   * appears (pop-in) standing on the tile of his first deploy;
+//   * STANDS there and works in place — a deploy of his is a hop/pulse
+//     and a pick strike, never a relocation;
+//   * changes standing tile only when his DESERVED tile (below) has
+//     been stable and different for a while, and then with ONE short
+//     hop — rare by construction, rate-capped board-wide.
+//
+// The deserved tile, from the round's own fold (per-miner per-tile
+// lamports, accumulated as his deploys land):
+//   * CLEAR DOMINANCE — a tile holding >= 1.5x the lamports of his
+//     runner-up tile and >= 20% of his round total (after >= 3
+//     deploys) is his dominant tile, and he stands on it.
+//   * NO CLEAR DOMINANCE — the common live case, and the reason the
+//     naive readings of "dominant tile" collapse: in live round
+//     498449, 152 of 155 miners deploy EXACTLY EQUAL lamports on every
+//     tile they touch (117 touch all 25, as a 0,1,2,... sweep), so
+//     argmax-by-lamports ties across the board and first-deploy is
+//     tile 0 for 145 of 155 (sweep order) — both literal rules pile
+//     the whole population onto tile 0. A flat spreader has no
+//     dominant tile; he works the whole board. His deserved tile is
+//     therefore his SPREAD HOME: a deterministic pick (by identity
+//     hash) from the tiles he has actually deployed on — always a
+//     tile he works, stable once his worked set settles, and spread
+//     across the board by the hash, so the population distributes.
+// ---------------------------------------------------------------------
+const DOM_RATIO = 1.5;       // dominant tile vs runner-up lamports
+const DOM_SHARE = 0.20;      // dominant tile share of the miner's total
+const DOM_MIN_DEPLOYS = 3;   // dominance is not judged on fewer deploys
+const MOVE_STABLE_S = 1.2;   // deserved tile must hold this long
+const MOVE_COOLDOWN_S = 1.5; // per-miner minimum between hops
+const HOP_RATE = 22;         // board-wide hop starts per second (cap)
+const HOP_MAX_LIVE = 26;     // board-wide hops in flight (cap)
+
 export function createMiners(deps) {
-  const { tileCenter, tileTopY, tileSize: S, rimPoint } = deps;
+  const { tileCenter, tileTopY, tileSize: S } = deps;
 
   const group = new THREE.Group();
   const miners = [];
   const byId = new Map();
   const overflowCounts = new Map();
   let clock = 0;
+  // Placement timing runs on the EVENT clock (the round's own t, fed
+  // in by onDeploy), never the render clock: the two decouple whenever
+  // the render loop is throttled (headless rigs, weak devices), and a
+  // stability gate measured in render seconds can outlast a whole
+  // round measured in event seconds — the population then never
+  // settles, which is precisely the failure this model exists to fix.
+  // Hop ANIMATION still runs on render dt; only the decisions are
+  // event-timed.
+  let eventNow = 0;
+  let lastEventNow = 0;
+  let roundClosed = false;
+  let hopTokens = HOP_MAX_LIVE;
+  let hopsLive = 0;
 
   const rawVals = [-0.312, -0.156, 0, 0.156, 0.312];
   const rawSlots = [];
@@ -66,76 +138,51 @@ export function createMiners(deps) {
     { x: 0.88, z: -0.88 }
   );
 
-  // The walk surface under a point (mirrors scene.js's pit levels):
-  // tiles, then terrace 1 (the rim stands on it), then terrace 2.
-  const tileEdge = Math.abs(tileCenter(24).x) + S / 2; // 5.82
-  function surfaceYAt(x, z) {
-    const half = Math.max(Math.abs(x), Math.abs(z));
-    if (half <= tileEdge) return tileTopY;
-    if (half <= 6.52) return -0.5;
-    return -1.05;
-  }
-
-  // The stack footprint of a tile (scene.js: anchor -0.52, block 0.62).
-  function stackBox(tile) {
+  // A figure's world spot on a tile. Overflow (more miners standing on
+  // one tile than the 25 lattice slots) spirals out by the golden
+  // angle ON the same tile — never a shared point, never another tile:
+  // the position is clamped into the tile's own square, clear of the
+  // stack footprint.
+  function slotWorld(tile, slot, overflow) {
     const c = tileCenter(tile);
-    return { x0: c.x - 0.83, x1: c.x - 0.21, z0: c.z - 0.83, z1: c.z - 0.21 };
+    const off = slotOffsets[slot] || { x: 0, z: 0 };
+    let x = c.x + off.x;
+    let z = c.z + off.z;
+    if (overflow) {
+      x += Math.cos(overflow.angle) * overflow.radius;
+      z += Math.sin(overflow.angle) * overflow.radius;
+    }
+    const m = S / 2 - 0.16;
+    x = Math.max(c.x - m, Math.min(c.x + m, x));
+    z = Math.max(c.z - m, Math.min(c.z + m, z));
+    // keep him out of the stack's blocks (footprint [-0.83,-0.21]^2)
+    if (x < c.x - 0.14 && z < c.z - 0.14) {
+      if ((c.x - 0.14) - x < (c.z - 0.14) - z) x = c.x - 0.14;
+      else z = c.z - 0.14;
+    }
+    return new THREE.Vector3(x, tileTopY, z);
   }
 
-  // If the straight walk from->to would cut through a stack's blocks,
-  // bow the path around it: a waypoint pushed off the segment, on the
-  // side away from the stack centre. Only tiles with a homed miner
-  // (hence a standing stack) are tested, and only true crossings of
-  // the block footprint reroute — the common path is untouched.
-  function walkMidpoint(from, to, selfId) {
-    const occupied = new Set();
-    for (const m of miners) {
-      if (m.id !== selfId && m.homeTile !== null) occupied.add(m.homeTile);
-    }
-    for (const tile of occupied) {
-      const b = stackBox(tile);
-      const cx = (b.x0 + b.x1) / 2;
-      const cz = (b.z0 + b.z1) / 2;
-      // segment vs AABB (slab test, XZ plane)
-      const dx = to.x - from.x;
-      const dz = to.z - from.z;
-      let t0 = 0;
-      let t1 = 1;
-      let hit = true;
-      for (const [p, d, lo, hi] of [[from.x, dx, b.x0, b.x1], [from.z, dz, b.z0, b.z1]]) {
-        if (Math.abs(d) < 1e-9) {
-          if (p < lo || p > hi) { hit = false; break; }
-        } else {
-          let ta = (lo - p) / d;
-          let tb = (hi - p) / d;
-          if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
-          t0 = Math.max(t0, ta);
-          t1 = Math.min(t1, tb);
-          if (t0 > t1) { hit = false; break; }
+  function assignSlot(tile) {
+    for (let i = 0; i < 25; i++) {
+      let used = false;
+      for (const m of miners) {
+        if (m.homeTile === tile && m.slot === i && !m.overflow) {
+          used = true;
+          break;
         }
       }
-      if (!hit || t0 <= 0 || t0 >= 1) continue;
-      // closest point on the segment to the stack centre
-      const len2 = dx * dx + dz * dz;
-      const tc = len2 > 0 ? Math.max(0, Math.min(1, ((cx - from.x) * dx + (cz - from.z) * dz) / len2)) : 0;
-      const px = from.x + dx * tc;
-      const pz = from.z + dz * tc;
-      let nx = px - cx;
-      let nz = pz - cz;
-      const nl = Math.hypot(nx, nz);
-      if (nl < 1e-6) {
-        // segment passes through the centre: bow along the perpendicular
-        const il = 1 / Math.sqrt(len2 || 1);
-        nx = -dz * il;
-        nz = dx * il;
-      } else {
-        nx /= nl;
-        nz /= nl;
-      }
-      const push = (nl < 1e-6 ? 0 : nl) + 0.62;
-      return { x: cx + nx * push, z: cz + nz * push };
+      if (!used) return { slot: i, overflow: null };
     }
-    return null;
+    const index = overflowCounts.get(tile) || 0;
+    overflowCounts.set(tile, index + 1);
+    return {
+      slot: index % 25,
+      overflow: {
+        angle: index * 2.399963,
+        radius: 0.05 * S * (1 + Math.floor(index / 6))
+      }
+    };
   }
 
   const matCache = new Map();
@@ -192,8 +239,8 @@ export function createMiners(deps) {
   // identity from the fixture record of record (handle + '.skr' — the
   // same identity the profile card's ident block shows; a record with
   // no handle falls back to its fixture id, never an invented name).
-  // The tag is a child of the figure, so it walks, bobs and stands with
-  // him. Two canvas textures per miner (normal / selected-gold) are
+  // The tag is a child of the figure, so it stands and hops with him.
+  // Two canvas textures per miner (normal / selected-gold) are
   // drawn once at build; selection swaps the map.
   function tagTexture(text, variant) {
     const selected = variant === 's';
@@ -227,10 +274,13 @@ export function createMiners(deps) {
     return tex;
   }
 
-  function buildFigure(record, index, count) {
+  function buildFigure(record, index) {
     const { torso, helmet, phase } = livery(record);
     const figure = new THREE.Group();
-    figure.visible = true;
+    // A miner who has not deployed this round is not on the board:
+    // dormant figures are invisible and parked far below the pit until
+    // their first deploy pops them onto their tile.
+    figure.visible = false;
     figure.userData.minerId = record.id;
 
     addBox(figure, geom.leg, mat(CHARCOAL), -0.035 * S, 0.055 * S, 0);
@@ -269,9 +319,9 @@ export function createMiners(deps) {
     const tag = new THREE.Sprite(new THREE.SpriteMaterial({
       map: tagTexN, transparent: true, depthWrite: false, opacity: 0.92
     }));
-    // Height-staggered by roster index (4 levels): in the rim queue and
-    // in dense formations, neighbours' plates sit at different heights
-    // instead of colliding into one unreadable band.
+    // Height-staggered by roster index (4 levels): in dense formations
+    // neighbours' plates sit at different heights instead of colliding
+    // into one unreadable band.
     tag.position.set(0, 1.14 + (index % 4) * 0.15, 0);
     tag.scale.set(1.48, 0.32, 1);
     tag.renderOrder = 1;
@@ -281,9 +331,7 @@ export function createMiners(deps) {
     tag.raycast = () => {};
     figure.add(tag);
 
-    const rp = rimPoint(index, count);
-    figure.position.set(rp.x, rp.y, rp.z);
-    figure.rotation.y = Math.atan2(-rp.x, -rp.z);
+    figure.position.set(0, -50, 0);
 
     return {
       id: record.id,
@@ -296,43 +344,24 @@ export function createMiners(deps) {
       tagTexS,
       tagTexM,
       phase,
-      homeTile: null,
+      // placement (the standing-population model)
+      homeTile: null,      // the tile he stands on (null = not deployed)
       slot: -1,
       overflow: null,
-      state: 'rim',
-      walk: null,
-      rimPos: new THREE.Vector3(rp.x, rp.y, rp.z)
-    };
-  }
-
-  function slotWorld(tile, slot, overflow) {
-    const c = tileCenter(tile);
-    const off = slotOffsets[slot] || { x: 0, z: 0 };
-    let x = c.x + off.x;
-    let z = c.z + off.z;
-    if (overflow) {
-      x += Math.cos(overflow.angle) * overflow.radius;
-      z += Math.sin(overflow.angle) * overflow.radius;
-    }
-    return new THREE.Vector3(x, tileTopY, z);
-  }
-
-  function assignSlot(tile) {
-    for (let i = 0; i < 25; i++) {
-      let used = false;
-      for (const m of miners) {
-        if (m.homeTile === tile && m.slot === i && !m.overflow) {
-          used = true;
-          break;
-        }
-      }
-      if (!used) return { slot: i, overflow: null };
-    }
-    const index = overflowCounts.get(tile) || 0;
-    overflowCounts.set(tile, index + 1);
-    return {
-      slot: index % 25,
-      overflow: { angle: index * 2.399963, radius: 0.05 * S }
+      state: 'dormant',    // 'dormant' | 'stand' | 'hop'
+      hop: null,
+      // the round fold, per miner (presentation copy of his deploys)
+      tiles: new Float64Array(25),
+      worked: [],          // tiles deployed on, ascending, no duplicates
+      total: 0,
+      deploys: 0,
+      desired: null,       // his deserved tile, per the placement law
+      desiredSince: 0,     // clock time the deserved tile last changed
+      lastMoveAt: -Infinity,
+      // animation clocks (seconds, render clock)
+      spawnT: 1,           // pop-in progress (1 = settled)
+      pulseT: Infinity,    // time since his last deploy pulse
+      cheerT: 0            // celebration time remaining (winning tile)
     };
   }
 
@@ -341,129 +370,247 @@ export function createMiners(deps) {
     miners.length = 0;
     byId.clear();
     overflowCounts.clear();
+    hopsLive = 0;
 
     records.forEach((record, index) => {
-      const m = buildFigure(record, index, records.length);
+      const m = buildFigure(record, index);
       miners.push(m);
       byId.set(m.id, m);
       group.add(m.figure);
     });
   }
 
-  function onDeploy(minerId, tile) {
-    const m = byId.get(minerId);
-    if (!m) return;
-    if (m.homeTile === tile) return;
+  // The deserved tile, recomputed on each of the miner's deploys from
+  // his own fold. See the PLACEMENT LAW note above.
+  function desiredTile(m) {
+    if (m.deploys >= DOM_MIN_DEPLOYS && m.total > 0) {
+      let top = -1;
+      let topAmt = 0;
+      let secondAmt = 0;
+      for (let t = 0; t < 25; t++) {
+        const v = m.tiles[t];
+        if (v > topAmt) { secondAmt = topAmt; topAmt = v; top = t; }
+        else if (v > secondAmt) { secondAmt = v; }
+      }
+      if (top >= 0 && topAmt >= DOM_RATIO * secondAmt && topAmt >= DOM_SHARE * m.total) {
+        return top;
+      }
+    }
+    // No clear dominance: the spread home — a deterministic pick from
+    // the tiles he has actually deployed on.
+    if (m.worked.length === 0) return m.homeTile;
+    return m.worked[hashId(m.id) % m.worked.length];
+  }
 
-    m.homeTile = null;
-    m.slot = -1;
-    m.overflow = null;
-
+  function placeOn(m, tile) {
     const assigned = assignSlot(tile);
     m.slot = assigned.slot;
     m.overflow = assigned.overflow;
     m.homeTile = tile;
+    return slotWorld(tile, m.slot, m.overflow);
+  }
 
-    const target = slotWorld(tile, m.slot, m.overflow);
-    const from = m.figure.position.clone();
-    // INTEGRITY: if the straight line would cut through a standing
-    // stack, bow the walk around it (see walkMidpoint).
-    const midRaw = walkMidpoint(from, target, m.id);
-    const mid = midRaw ? new THREE.Vector3(midRaw.x, target.y, midRaw.z) : null;
-    let distance = from.distanceTo(target);
-    let midT = 0;
-    if (mid) {
-      const d1 = Math.hypot(mid.x - from.x, mid.z - from.z);
-      const d2 = Math.hypot(target.x - mid.x, target.z - mid.z);
-      distance = d1 + d2;
-      midT = distance > 0 ? d1 / distance : 0;
+  function onDeploy(minerId, tile, amountLamports, tMs) {
+    const m = byId.get(minerId);
+    if (!m || !(tile >= 0 && tile < 25)) return;
+    if (typeof tMs === 'number' && isFinite(tMs)) {
+      eventNow = Math.max(eventNow, tMs / 1000);
     }
-    const duration = Math.max(0.3, Math.min(2.2, distance / (1.6 * S)));
+    const amount = Number(amountLamports) || 0;
 
-    m.state = 'walk';
-    m.walk = { from, mid, midT, to: target, t: 0, dur: duration };
-    m.pivot.rotation.x = 0;
+    if (m.tiles[tile] === 0 && amount > 0) {
+      // first touch of this tile: keep `worked` ascending
+      let i = m.worked.length;
+      while (i > 0 && m.worked[i - 1] > tile) i--;
+      m.worked.splice(i, 0, tile);
+    }
+    m.tiles[tile] += amount;
+    m.total += amount;
+    m.deploys += 1;
+    m.pulseT = 0;
+
+    if (m.state === 'dormant') {
+      // First deploy of the round: he pops in standing on this tile —
+      // a tile he works, by construction. No queue, no walk.
+      const pos = placeOn(m, tile);
+      m.figure.position.copy(pos);
+      m.figure.rotation.y = Math.atan2(-pos.x, -pos.z);
+      m.figure.visible = true;
+      m.state = 'stand';
+      m.spawnT = 0;
+      m.desired = tile;
+      m.desiredSince = eventNow;
+      m.lastMoveAt = eventNow;
+      return;
+    }
+
+    const d = desiredTile(m);
+    if (d !== m.desired) {
+      m.desired = d;
+      m.desiredSince = eventNow;
+    }
+  }
+
+  // A standing miner whose deserved tile has been stable, different,
+  // and due takes ONE short hop to it. Starts are budgeted board-wide
+  // so a whole population re-settling (round start, pattern changes)
+  // fans out over a few seconds instead of teleporting as one blob.
+  function startHop(m) {
+    const from = m.figure.position.clone();
+    const to = placeOn(m, m.desired);
+    const dist = Math.hypot(to.x - from.x, to.z - from.z);
+    m.state = 'hop';
+    m.hop = {
+      from,
+      to,
+      t: 0,
+      dur: Math.max(0.32, Math.min(0.6, 0.3 + dist * 0.035)),
+      apex: 0.35 + Math.min(1.5, dist * 0.13)
+    };
+    m.lastMoveAt = eventNow;
+    hopsLive += 1;
   }
 
   function onRoundReset() {
     overflowCounts.clear();
-    const count = miners.length;
+    hopsLive = 0;
+    hopTokens = HOP_MAX_LIVE;
+    eventNow = 0;
+    lastEventNow = 0;
+    roundClosed = false;
 
-    for (let i = 0; i < count; i++) {
-      const m = miners[i];
+    for (const m of miners) {
       m.homeTile = null;
       m.slot = -1;
       m.overflow = null;
-      m.state = 'rim';
-      m.walk = null;
+      m.state = 'dormant';
+      m.hop = null;
+      m.tiles.fill(0);
+      m.worked.length = 0;
+      m.total = 0;
+      m.deploys = 0;
+      m.desired = null;
+      m.desiredSince = 0;
+      m.lastMoveAt = -Infinity;
+      m.spawnT = 1;
+      m.pulseT = Infinity;
+      m.cheerT = 0;
       m.pivot.rotation.x = 0;
+      m.figure.visible = false;
+      m.figure.position.set(0, -50, 0);
+      m.figure.scale.setScalar(1);
+    }
+  }
 
-      const rp = rimPoint(m.index, count);
-      m.rimPos.set(rp.x, rp.y, rp.z);
-      m.figure.position.set(rp.x, rp.y, rp.z);
-      m.figure.rotation.y = Math.atan2(-rp.x, -rp.z);
+  // Winning-tile miners celebrate IN PLACE at round close — hops and
+  // a raised pick, on their own tile. Nobody relocates for a win.
+  function onRoundClose(winningTile) {
+    roundClosed = true;
+    for (const m of miners) {
+      if (m.state !== 'dormant' && m.homeTile === winningTile) {
+        m.cheerT = 2.6;
+      }
     }
   }
 
   function update(dtSec) {
     clock += dtSec;
     const time = clock;
+    // After round_close the event stream stops, so eventNow would
+    // freeze — and with it every pending placement qualification (a
+    // miner whose deserved tile settled on his final deploy could
+    // never take his hop). The placement clock keeps flowing at
+    // playback rate through the close pause so the population
+    // finishes settling onto the round's final standings.
+    if (roundClosed) eventNow += dtSec;
+    // The hop-start budget refills on whichever clock advanced more:
+    // on a healthy display the render clock and the event clock agree;
+    // in a throttled renderer the event clock races ahead, and a
+    // render-only budget would strand the population mid-dispersal
+    // for minutes of wall time (observed in the motion rig).
+    const evAdv = Math.max(0, eventNow - lastEventNow);
+    lastEventNow = eventNow;
+    hopTokens = Math.min(HOP_MAX_LIVE, hopTokens + Math.max(dtSec, evAdv) * HOP_RATE);
 
-    for (const m of miners) {
-      if (m.state === 'walk' && m.walk) {
-        const w = m.walk;
-        w.t += dtSec;
-        let progress = w.dur > 0 ? w.t / w.dur : 1;
-
-        if (progress >= 1) {
-          m.figure.position.copy(w.to);
-          m.figure.rotation.y = Math.atan2(-m.figure.position.x, -m.figure.position.z);
-          m.state = 'work';
-          m.walk = null;
-        } else {
-          if (w.mid && progress < w.midT) {
-            m.figure.position.lerpVectors(w.from, w.mid, progress / w.midT);
-          } else if (w.mid) {
-            m.figure.position.lerpVectors(w.mid, w.to, (progress - w.midT) / (1 - w.midT));
-          } else {
-            m.figure.position.lerpVectors(w.from, w.to, progress);
-          }
-          // INTEGRITY (owner's clipped-workers report, 2026-12-04):
-          // the old bob swung NEGATIVE (feet through the tile) and the
-          // height was a straight lerp from the rim (-0.5) to the tile
-          // (0), so a walker sank up to ~0.44 into the tile edge while
-          // crossing onto the board. Now the bob only rises, and the
-          // height never drops below the surface under his feet.
-          const bob = Math.abs(Math.sin(progress * Math.PI * 6)) * 0.012 * S;
-          const lerpY = w.from.y + (w.to.y - w.from.y) * progress;
-          m.figure.position.y = Math.max(
-            lerpY,
-            surfaceYAt(m.figure.position.x, m.figure.position.z)
-          ) + bob;
-
-          const dx = w.to.x - w.from.x;
-          const dz = w.to.z - w.from.z;
-          const targetAngle = Math.atan2(dx, dz);
-          m.figure.rotation.y = lerpAngle(
-            m.figure.rotation.y,
-            targetAngle,
-            Math.min(1, dtSec * 12)
-          );
-          m.pivot.rotation.x = 0;
-          continue;
+    // Start due hops, longest-waiting first (desiredSince ascending),
+    // within the board-wide budget.
+    if (hopTokens >= 1 && hopsLive < HOP_MAX_LIVE) {
+      const due = [];
+      for (const m of miners) {
+        if (m.state === 'stand' && m.desired !== null && m.desired !== m.homeTile
+          && eventNow - m.desiredSince >= MOVE_STABLE_S
+          && eventNow - m.lastMoveAt >= MOVE_COOLDOWN_S) {
+          due.push(m);
         }
       }
-
-      if (m.state === 'work' && m.homeTile !== null) {
-        const s = Math.sin(time * 2.4 + m.phase);
-        m.pivot.rotation.x = -0.5 + s * 0.45;
-        m.figure.position.y = tileTopY + Math.max(0, s) * 0.006 * S;
-      } else if (m.state === 'rim') {
-        m.pivot.rotation.x = 0;
-        // INTEGRITY: the rim idle bob also swung negative (feet through
-        // the terrace) — clamped to rise-only, like the work bob.
-        m.figure.position.y = m.rimPos.y + Math.max(0, Math.sin(time * 2 + m.phase)) * 0.006 * S;
+      due.sort((a, b) => a.desiredSince - b.desiredSince);
+      for (const m of due) {
+        if (hopTokens < 1 || hopsLive >= HOP_MAX_LIVE) break;
+        hopTokens -= 1;
+        startHop(m);
       }
+    }
+
+    for (const m of miners) {
+      if (m.state === 'dormant') continue;
+      m.pulseT += dtSec;
+
+      if (m.state === 'hop' && m.hop) {
+        const w = m.hop;
+        w.t += dtSec;
+        const p = w.dur > 0 ? Math.min(1, w.t / w.dur) : 1;
+        m.figure.position.lerpVectors(w.from, w.to, p);
+        m.figure.position.y = w.to.y + Math.sin(p * Math.PI) * w.apex;
+        const dx = w.to.x - w.from.x;
+        const dz = w.to.z - w.from.z;
+        if (dx !== 0 || dz !== 0) {
+          m.figure.rotation.y = lerpAngle(
+            m.figure.rotation.y, Math.atan2(dx, dz), Math.min(1, dtSec * 14)
+          );
+        }
+        m.pivot.rotation.x = 0;
+        if (p >= 1) {
+          m.figure.position.copy(w.to);
+          m.figure.rotation.y = Math.atan2(-w.to.x, -w.to.z);
+          m.state = 'stand';
+          m.hop = null;
+          hopsLive = Math.max(0, hopsLive - 1);
+          m.pulseT = 0; // a small landing strike
+        }
+        continue;
+      }
+
+      // state === 'stand': ambient work in place. The pickaxe cycle is
+      // the fixture-proven one; his own deploy adds a hop/pulse and a
+      // strike accent on top — motion at his spot, never relocation.
+      let y = tileTopY;
+      const s = Math.sin(time * 2.4 + m.phase);
+      m.pivot.rotation.x = -0.5 + s * 0.45;
+      y += Math.max(0, s) * 0.006 * S;
+
+      if (m.pulseT < 0.3) {
+        const p = m.pulseT / 0.3;
+        const env = Math.sin(p * Math.PI);
+        y += env * 0.05 * S;
+        m.pivot.rotation.x -= env * 0.55;
+      }
+
+      if (m.cheerT > 0) {
+        m.cheerT = Math.max(0, m.cheerT - dtSec);
+        y += Math.abs(Math.sin(time * 7 + m.phase)) * 0.075 * S;
+        m.pivot.rotation.x = -2.1 + Math.sin(time * 7 + m.phase) * 0.25;
+      }
+
+      if (m.spawnT < 1) {
+        m.spawnT = Math.min(1, m.spawnT + dtSec / 0.38);
+        const e = 1 - Math.pow(1 - m.spawnT, 3);
+        m.figure.scale.setScalar(0.55 + 0.45 * e);
+        y += (1 - e) * 0.3;
+      } else if (m.figure.scale.x !== 1) {
+        m.figure.scale.setScalar(1);
+      }
+
+      m.figure.position.y = y;
     }
 
     updateRing();
@@ -527,7 +674,7 @@ export function createMiners(deps) {
   // A brief gold light pillar on the selected miner: the unmissable cue
   // that ties a leaderboard/favourite jump to one figure in a crowd.
   // Presentation only; rises on selection, decays over ~2.4s, and
-  // follows the miner if he walks.
+  // follows the miner if he hops.
   const beacon = new THREE.Mesh(
     new THREE.CylinderGeometry(0.16 * S, 0.3 * S, 3.4, 20, 1, true),
     new THREE.MeshBasicMaterial({
@@ -571,21 +718,19 @@ export function createMiners(deps) {
   // Tag presentation driven by the scene each frame: scaleF tracks the
   // camera distance (tags hold a readable screen size across zoom),
   // opacity/visible come from the quality governor (tags fade before
-  // facts do). The rim queue reads smaller/dimmer than deployed miners
-  // so 24 plates stay a population, not soup; the selected tag is
-  // always full-opacity, gold and slightly larger.
+  // facts do). Dormant miners' plates are gone with their figures;
+  // the selected tag is always full-opacity, gold and slightly larger.
   function setTagStyle(style) {
     if (!style) return;
     const baseScale = typeof style.scaleF === 'number' ? style.scaleF : 1;
     const baseOpacity = typeof style.opacity === 'number' ? style.opacity : 0.92;
     for (const m of miners) {
       if (!m.tag) continue;
-      m.tag.visible = style.visible !== false;
+      m.tag.visible = style.visible !== false && m.state !== 'dormant';
       const marked = m.id === selectedId || m.id === mineId;
-      const rim = m.state === 'rim';
-      const f = baseScale * (marked ? 1.12 : 1) * (rim ? 0.72 : 1);
+      const f = baseScale * (marked ? 1.12 : 1);
       m.tag.scale.set(1.48 * f, 0.32 * f, 1);
-      m.tag.material.opacity = marked ? 1 : baseOpacity * (rim ? 0.8 : 1);
+      m.tag.material.opacity = marked ? 1 : baseOpacity;
     }
   }
 
@@ -600,7 +745,7 @@ export function createMiners(deps) {
     let best = null;
     let bestDist = Infinity;
     for (const m of miners) {
-      if (!m.tag || !m.tag.visible) continue;
+      if (!m.tag || !m.tag.visible || m.state === 'dormant') continue;
       m.tag.getWorldPosition(tagV);
       const dist = tagV.distanceTo(camera.position);
       tagV.project(camera);
@@ -619,13 +764,29 @@ export function createMiners(deps) {
 
   function figurePosition(id) {
     const m = byId.get(id);
-    return m ? m.figure.position : null;
+    if (!m || m.state === 'dormant') return null;
+    return m.figure.position;
+  }
+
+  // Verification probe: a standing miner's world position + state, or
+  // null while he has not deployed this round.
+  function probe(id) {
+    const m = byId.get(id);
+    if (!m) return null;
+    const p = m.figure.position;
+    return {
+      x: p.x, y: p.y, z: p.z, state: m.state, tile: m.homeTile, slot: m.slot,
+      desired: m.desired, deploys: m.deploys, worked: m.worked.length,
+      sinceDesired: Math.round((eventNow - m.desiredSince) * 100) / 100,
+      sinceMove: m.lastMoveAt === -Infinity ? null : Math.round((eventNow - m.lastMoveAt) * 100) / 100,
+      eventNow: Math.round(eventNow * 100) / 100
+    };
   }
 
   function updateRing() {
     if (!selectedId) return;
     const m = byId.get(selectedId);
-    if (!m) {
+    if (!m || m.state === 'dormant') {
       ring.visible = false;
       return;
     }
@@ -664,7 +825,7 @@ export function createMiners(deps) {
   function updateMineRing() {
     if (!mineId) return;
     const m = byId.get(mineId);
-    if (!m) {
+    if (!m || m.state === 'dormant') {
       mineRing.visible = false;
       return;
     }
@@ -680,5 +841,5 @@ export function createMiners(deps) {
     return m.tag.getWorldPosition(new THREE.Vector3());
   }
 
-  return { group, setMiners, onDeploy, onRoundReset, update, snapshot, setSelected, setMine, figurePosition, updateRing, setTagStyle, pickTag, tagPosition, liveryFor: livery };
+  return { group, setMiners, onDeploy, onRoundReset, onRoundClose, update, snapshot, setSelected, setMine, figurePosition, probe, updateRing, setTagStyle, pickTag, tagPosition, liveryFor: livery };
 }

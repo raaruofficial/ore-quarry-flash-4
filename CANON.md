@@ -36,6 +36,27 @@ subject (47/47). Day-selling is still NOT wired — the per-day ladder
 flips only on the owner's separate step.
 **Live: https://raaruofficial.github.io/ore-quarry-flash-4/**
 
+**PRESENTATION OVERHAUL 2026-12-05 (owner order 12:38 PST, after the
+live board DEVICE-FAILED on his phone — every miner piled on one
+tile, animations broken):** the figure system is now the Sim City
+standing population this file's ruling always described. The old
+model (rim queue + walk-to-tile on every deploy, designed at fixture
+scale of 48) is gone: a miner pops in standing on his first deploy's
+tile, works in place (pick cycle + deploy hop/pulse), and changes
+tile only by one short hop when his deserved tile has been stable —
+deserved = his clearly dominant tile (>= 1.5x runner-up, >= 20% of
+his total) or, for the flat-spread majority who have no dominant
+tile (152 of 155 in live round 498449 deploy exactly equal lamports
+on every tile), a deterministic identity-hash pick from the tiles he
+works, so the population distributes instead of piling onto tile 0
+(sweep order made both literal readings degenerate). The full round
+roster renders (the payload's 48-figure flag is no longer honoured
+as a render cap; the payload is untouched). Placement decisions run
+on the event clock; figure animation is wall-clock-true. Proven by
+the motion rig (`~/workspace/ore-intel/quarry/motion.js`, recorded
+round 498449 replay): population settles across all 25 tiles, max
+tile share ~9%, standing positions exactly stable, EMULATION-PROVEN.
+
 ## What it is NOT
 - NOT a three-tenant app: the one-visual-three-tenants concept (Present /
   HAUNT / NIGHTSHIFT tabs) is SUPERSEDED for the Quarry (2026-12-04 ruling).
