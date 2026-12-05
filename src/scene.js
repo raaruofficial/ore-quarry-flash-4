@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createParticles } from './particles.js';
 import { createMiners } from './miners.js';
+import { createWorld } from './world.js';
 import { mulberry32 } from './feed.js';
 
 const TILE = 2.2;
@@ -238,6 +239,12 @@ export function createScene(canvas) {
     rimPoint
   });
   scene.add(miners.group);
+
+  // The world outside the tiles (in-house addition, owner-directed
+  // 2026-12-04): a self-contained decoration module — it reads nothing
+  // from the fold and writes nothing to it; the governor degrades its
+  // effects (dust/glints/smoke) on the same quality stages as fx.
+  const world = createWorld(scene);
 
   // ---------------- camera framing ----------------
   const fitCorners = [];
@@ -763,10 +770,12 @@ export function createScene(canvas) {
 
     if (qualityStage === 0 && lowTime >= 3) {
       fx.setCountScale(0.6);
+      world.setQuality(1);
       qualityStage = 1;
       lowTime = 0;
     } else if (qualityStage === 1 && lowTime >= 3) {
       fx.setCountScale(0.35);
+      world.setQuality(2);
       qualityStage = 2;
       lowTime = 0;
     }
@@ -801,6 +810,7 @@ export function createScene(canvas) {
     }
 
     fx.update(dt);
+    world.update(dt, elapsed);
 
     updateCamera(elapsed, dt);
     updateGovernor(dt, rawDt);
