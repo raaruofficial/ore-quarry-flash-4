@@ -33,11 +33,25 @@ const FEED_ORIGIN = 'https://quarry.137-184-143-128.sslip.io';
 const urlParams = new URLSearchParams(location.search);
 let MODE = 'boot'; // 'live' | 'fixture'
 let feedLost = false;
+// HUNT-30 M6: WHY the feed was lost — a reachable-but-dead feed and
+// an unreachable feed wore the same UNREACHABLE label. 'stale' = the
+// manifest answered but its data aged past the dead budget (or the
+// rounds endpoint broke, M7); 'unreachable' = the fetch itself failed.
+let feedLostReason = 'unreachable';
 const feed = {
   manifest: null,
-  rounds: null,
-  roundsSnapshot: null,
-  lastPlayed: 0
+  // HUNT-30 P5: rounds are cached per round number and fetched
+  // individually (see fetchRoundsSet) — the 4.1 MB all-rounds file is
+  // no longer re-downloaded every snapshot cycle.
+  cache: new Map(),
+  lastPlayed: 0,
+  // HUNT-30 M7/M8: the line must reflect playability, not just
+  // manifest freshness. boardReady = a round_open has actually been
+  // applied; degraded = the rounds endpoint is failing while the
+  // manifest still answers.
+  boardReady: false,
+  degraded: false,
+  roundsFailures: 0
 };
 
 function feedAgeS() {
@@ -65,7 +79,18 @@ function updateFeedLine() {
   if (MODE === 'live') {
     const st = feedState();
     const newest = feed.manifest ? feed.manifest.newest_round : null;
-    if (st === 'current') {
+    if (feed.degraded) {
+      // HUNT-30 M7: the manifest is fresh but no round will load —
+      // never sit empty under a LIVE label.
+      feedLineEl.className = 'stale';
+      feedLineEl.textContent = 'LIVE FEED DEGRADED · rounds not loading';
+    } else if (!feed.boardReady && st === 'current') {
+      // HUNT-30 M8: until the first round is actually on the board
+      // the line says so — LIVE is a claim about the board, not
+      // about a 2 KB manifest that arrived a minute earlier.
+      feedLineEl.className = '';
+      feedLineEl.textContent = 'Loading live rounds…';
+    } else if (st === 'current') {
       feedLineEl.className = 'live';
       feedLineEl.textContent = 'LIVE · census round ' + (newest ?? '—') +
         ' · data ' + ageText(feedAgeS());
@@ -80,7 +105,10 @@ function updateFeedLine() {
   } else if (MODE === 'fixture') {
     feedLineEl.className = 'dead';
     feedLineEl.textContent = feedLost
-      ? 'LIVE FEED UNREACHABLE · showing demo rounds (fixture data)'
+      ? (feedLostReason === 'stale'
+        // HUNT-30 M6: the feed answered; its data is simply too old.
+        ? 'LIVE FEED STALE (data ' + ageText(feedAgeS()) + ') · showing demo rounds (fixture data)'
+        : 'LIVE FEED UNREACHABLE · showing demo rounds (fixture data)')
       : 'DEMO · fixture rounds — not live census data';
   } else {
     feedLineEl.className = '';
@@ -96,10 +124,69 @@ async function refreshManifest() {
 
 function feedWatch() {
   if (MODE !== 'live') return;
-  refreshManifest().catch(() => { updateFeedLine(); });
+  refreshManifest()
+    .then(() => {
+      // HUNT-30 M9: a long session must not present hours-old census
+      // standing as current — when the census snapshot rolls, the
+      // open wallet's standing is re-fetched (keeping the old numbers
+      // on screen until the new ones land).
+      if (mineWallet && feed.manifest
+        && feed.manifest.census_snapshot_id !== standingSnapshot) {
+        loadStanding(true);
+      }
+    })
+    .catch(() => { updateFeedLine(); });
 }
 
-const scene = createScene(pitEl);
+// HUNT-30 B3: WebGL unavailable used to kill the whole app silently —
+// createScene throws inside the module's top-level flow, so no
+// handler was ever attached and the static placeholder chrome sat
+// there as if loading. Now scene creation is wrapped: on failure the
+// app runs on a null scene (every surface that does not need the 3D
+// pit — facts, feed line, tabs, profiles — stays alive and honest)
+// under a plain full-screen message.
+function createNullScene() {
+  const noop = () => {};
+  return {
+    start: noop,
+    stop: noop,
+    resize: noop,
+    setMiners: noop,
+    applyEvent: noop,
+    snapshotHomes: () => ({}),
+    minerProbe: () => null,
+    closePhase: () => 'done',
+    closeSettled: () => true,
+    lifecycle: () => ({ phase: 'done', closeT: 0, eventNow: 0, standing: 0, closing: false }),
+    tileWeights: () => [],
+    setMinerTapHandler: noop,
+    setSelectedMiner: noop,
+    setMineMiner: noop,
+    liveryFor: () => null,
+    minerScreenPos: () => null,
+    tagScreenPos: () => null,
+    focusMiner: noop,
+    clearFocus: noop,
+    resetView: noop,
+    interactionState: () => ({
+      mode: 'none', focusId: null, zoomF: 1, dist: 0, fitDist: 0,
+      target: [0, 0, 0], qualityStage: 0
+    })
+  };
+}
+
+let scene;
+try {
+  scene = createScene(pitEl);
+} catch (err) {
+  scene = createNullScene();
+  const msg = document.createElement('div');
+  msg.id = 'webgl-fallback';
+  msg.textContent = 'This view needs WebGL — your browser or device has it off, ' +
+    'so the 3D pit can\u2019t start. The mine\u2019s numbers, leaderboard and your ' +
+    'standing still work below; enable WebGL (or try a browser with it on) for the pit itself.';
+  document.body.appendChild(msg);
+}
 scene.start();
 window.addEventListener('resize', () => scene.resize());
 
@@ -132,9 +219,15 @@ function hexCss(hex) {
 }
 
 function sol2(lamports) {
-  const whole = Math.floor(lamports / 1e9);
-  const frac2 = Math.floor((lamports % 1e9) / 1e7);
-  return whole + '.' + String(frac2).padStart(2, '0');
+  // HUNT-30 M3: this floored to 2dp, so every fingerprint cell under
+  // 0.01 SOL — 3,173 of them in one recorded round — lit up gold
+  // labelled "0.00", and a 0.0736 cell understated itself as 0.07.
+  // Now: round (never floor), and a nonzero cell under the display
+  // floor says so instead of printing zero.
+  const v = Number(lamports) || 0;
+  if (v > 0 && v < 1e7) return '<0.01'; // nonzero, under 0.01 SOL
+  const hundredths = Math.round(v / 1e7);
+  return Math.floor(hundredths / 100) + '.' + String(hundredths % 100).padStart(2, '0');
 }
 
 function statRow(label, value) {
@@ -198,7 +291,7 @@ function renderProfile() {
     statRow('Deploys', String(v.deploys)) +
     statRow('SOL deployed', formatSol(v.sol) + ' SOL') +
     statRow('Rounds active', String(v.roundsActive)) +
-    statRow('Wins', String(v.wins)) +
+    statRow('Rounds on winning tile', String(v.wins)) +
     statRow('SOL / deploy', formatSol(Math.round(v.solPerDeploy)) + ' SOL') +
     (v.topTile >= 0
       ? statRow('Top tile', '#' + v.topTile + ' · ' + Math.round(v.topShare * 100) + '% of SOL')
@@ -324,7 +417,7 @@ function renderBoard() {
         '<div class="lb-rank">' + (i + 1) + '</div>' +
         '<div class="lb-name">' + esc(displayName(r.record)) +
           '<small>' + esc(r.id) +
-          (r.wins > 0 ? ' · ' + r.wins + (r.wins === 1 ? ' win' : ' wins') + ' this loop' : '') +
+          (r.wins > 0 ? ' · on the winning tile in ' + r.wins + (r.wins === 1 ? ' round' : ' rounds') : '') +
           '</small></div>' +
         '<div class="lb-sol">' + formatSol(r.sol) + ' SOL</div>' +
         starBtn(r.id) +
@@ -433,11 +526,16 @@ function applyMineMark() {
   scene.setMineMiner(mineWallet && recordsById.has(mineWallet) ? mineWallet : null);
 }
 
-async function loadStanding() {
-  mineStanding = undefined;
+// The census snapshot the current standing was fetched under
+// (HUNT-30 M9) — feedWatch re-fetches when it changes.
+let standingSnapshot = null;
+
+async function loadStanding(keepCurrent = false) {
+  if (!keepCurrent || mineStanding === undefined) mineStanding = undefined;
   if (!mineWallet || MODE !== 'live') { mineStanding = null; return; }
   try {
     mineStanding = await fetchJson(FEED_ORIGIN + '/p/miners/' + mineWallet + '.json');
+    standingSnapshot = feed.manifest ? feed.manifest.census_snapshot_id : null;
   } catch {
     mineStanding = null;
   }
@@ -463,6 +561,7 @@ async function setMineWallet(addr) {
 function clearMineWallet() {
   mineWallet = null;
   mineStanding = undefined;
+  standingSnapshot = null;
   mineError = '';
   try { window.localStorage.removeItem(MINE_KEY); } catch { /* noop */ }
   scene.setMineMiner(null);
@@ -518,7 +617,7 @@ function renderMine() {
     html += '<div class="p-sec">This visit — the rounds you watched</div>' +
       statRow('Rounds active', String(v.roundsActive)) +
       statRow('SOL deployed', formatSol(v.sol) + ' SOL') +
-      statRow('Wins', String(v.wins));
+      statRow('Rounds on winning tile', String(v.wins));
   }
   if (MODE !== 'live') {
     html += '<div class="lb-empty">The demo pit runs on fixture miners, so no census standing ' +
@@ -531,7 +630,18 @@ function renderMine() {
       'appears here after the census collects the round. Nothing about it has been invented.</div>';
   } else {
     const s = mineStanding;
+    // HUNT-30 M9: the standing carries its own as-of (the census
+    // snapshot it was derived from) — print it, so hours-old numbers
+    // never pose as the present. The snapshot rolls every assembly
+    // cycle and feedWatch re-fetches on the roll.
+    const asOfRaw = s.as_of || s.substrate_as_of;
+    const asOfDate = asOfRaw ? new Date(asOfRaw) : null;
+    const asOfText = asOfDate && isFinite(asOfDate.getTime())
+      ? asOfDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '—';
     html += '<div class="p-sec">Census standing</div>' +
+      '<div class="p-fine" style="margin:0 0 6px">As of ' + esc(asOfText) +
+        ' · snapshot round ' + esc(String(s.last_round ?? '—')) + '</div>' +
       statRow('Global rank', s.global_rank ? '#' + s.global_rank : '—') +
       statRow('Rounds in census', String(s.rounds_participated ?? '—')) +
       statRow('Deploys', String(s.deploys ?? '—')) +
@@ -590,11 +700,15 @@ panelEl.addEventListener('click', (e) => {
 
 function updateFacts() {
   factRoundEl.textContent = state.round === null ? '—' : String(state.round);
-  // Distinct miners in the round = the roster size. (Summing per-tile
-  // miner_count double-counts every multi-tile miner — a 155-miner
-  // round read "1961 miners". Fixed 2026-12-05, main, on the stack
-  // lane's flag.)
-  factMinersEl.textContent = String(state.miners ? state.miners.size : 0);
+  // Miners MINING this round = miners who have deployed at least
+  // once in it (the fold's deployed set). History: this line first
+  // summed per-tile miner_count (double-counting multi-tile miners —
+  // "1961 miners" for a 155-miner round; ledger 285), then read the
+  // round_open roster size — which still overclaimed, counting
+  // roster miners who never deploy a lamport (HUNT-30 M1: fixture
+  // ordinary-1's roster is 24, its miners are 21, and a live round
+  // claimed 150+ miners before the first deploy landed).
+  factMinersEl.textContent = String(state.deployed_miners ? state.deployed_miners.size : 0);
   factPotEl.textContent = formatSol(state.total_deployed_lamports) + ' SOL';
   // Leader readout (concept rework, 2026-12-05): the plinth + heat
   // show WHERE the money is comparatively; the exact figure for the
@@ -613,18 +727,70 @@ function updateFacts() {
   }
 }
 
-function showBanner(text) {
-  bannerEl.textContent = text;
+// The close banner carries up to two facts (HUNT-30 M4): the winner
+// line and the motherlode line. They used to overwrite each other in
+// the same element — fixture rounds emit motherlode 250 ms after
+// round_close, live rounds 1.5 s before, so in BOTH modes one of the
+// two facts was never readable. Now each event writes its own line,
+// the lines render in one canonical order (winner first, motherlode
+// under it) in both modes, and both stay up until the close
+// sequence's EXIT clears the banner — each gets the full
+// celebrate+hold dwell (~2.5 s), never a 250 ms flash.
+const bannerLines = { winner: null, motherlode: null };
+
+function renderBanner() {
+  const lines = [];
+  if (bannerLines.winner) lines.push(bannerLines.winner);
+  if (bannerLines.motherlode) lines.push(bannerLines.motherlode);
+  if (!lines.length) {
+    bannerEl.innerHTML = '';
+    bannerEl.style.opacity = '0';
+    return;
+  }
+  bannerEl.innerHTML = lines.map((t) => '<div>' + esc(t) + '</div>').join('');
   bannerEl.style.opacity = '1';
 }
 
+function showBanner(text) {
+  // Plain single-message banner (loop errors, the loading state).
+  bannerLines.winner = text;
+  bannerLines.motherlode = null;
+  renderBanner();
+}
+
 function hideBanner() {
-  bannerEl.style.opacity = '0';
+  bannerLines.winner = null;
+  bannerLines.motherlode = null;
+  renderBanner();
+}
+
+// One render pass over the DOM surfaces (facts, badges, profile,
+// panel). Called at most once per animation frame from playEvents —
+// see the render-scheduling note there (HUNT-30 B5/P1).
+function renderSurfaces() {
+  updateFacts();
+  if (openProfileId) renderProfile();
+  updateBadges();
+  // The mine tab's address input is never re-rendered out from under
+  // the viewer's fingers; every other panel is a live view on the fold.
+  if (!panelEl.hidden && !(activeTab === 'mine' && !mineWallet)) renderPanel();
 }
 
 async function playEvents(events) {
   state = createRoundState();
   const player = new EventPlayer(events);
+
+  // Render scheduling (HUNT-30 B5/P1): the fold and the render used
+  // to run at the same rate — every deploy event (up to ~86/s, and
+  // thousands in one tick after a stall) re-ran updateFacts, a full
+  // roundRanks() sort for the badges, and wholesale innerHTML
+  // rebuilds of the leaderboard and profile. That stack is what
+  // produced multi-second main-thread freezes and rows churning
+  // under the reader's finger. Now the handler FOLDS every event
+  // (truth, in order, complete) and only marks the surfaces dirty;
+  // the frame loop below renders at most once per frame, after the
+  // tick's whole batch has landed.
+  let renderDirty = false;
 
   player.onEvent((ev) => {
     applyEvent(state, ev);
@@ -636,24 +802,27 @@ async function playEvents(events) {
       scene.setMiners(figuresFor(ev.miners || []));
       applyMineMark();
       hideBanner();
+      if (MODE === 'live' && !feed.boardReady) {
+        // HUNT-30 M8: the first round is on the board — the feed
+        // line may claim LIVE from here.
+        feed.boardReady = true;
+        updateFeedLine();
+      }
     }
 
     scene.applyEvent(ev);
 
     if (ev.kind === 'round_close') {
-      showBanner('Tile ' + ev.winning_tile + ' wins — ' + formatSol(ev.winning_tile_lamports) + ' SOL on the tile');
+      bannerLines.winner = 'Tile ' + ev.winning_tile + ' wins — ' + formatSol(ev.winning_tile_lamports) + ' SOL on the tile';
+      renderBanner();
     }
 
     if (ev.kind === 'motherlode') {
-      showBanner('MOTHERLODE — ' + formatOre(ev.amount_ore_atomic) + ' ORE on Tile ' + ev.tile);
+      bannerLines.motherlode = 'MOTHERLODE — ' + formatOre(ev.amount_ore_atomic) + ' ORE on Tile ' + ev.tile;
+      renderBanner();
     }
 
-    updateFacts();
-    if (openProfileId) renderProfile();
-    updateBadges();
-    // The mine tab's address input is never re-rendered out from under
-    // the viewer's fingers; every other panel is a live view on the fold.
-    if (!panelEl.hidden && !(activeTab === 'mine' && !mineWallet)) renderPanel();
+    renderDirty = true;
   });
 
   player.play();
@@ -685,6 +854,10 @@ async function playEvents(events) {
     const step = (now) => {
       if (done) return;
       player.tick(now);
+      if (renderDirty) {
+        renderDirty = false;
+        renderSurfaces();
+      }
       if (player.finished) {
         const phase = scene.closePhase();
         if (phase === 'exit' || phase === 'empty' || phase === 'done') {
@@ -717,20 +890,78 @@ async function fixtureLoop() {
   }
 }
 
+// The current round set, fetched incrementally (HUNT-30 P5): the
+// manifest names the window's round numbers; a round's content is
+// immutable once the assembly reconciles it, so the app fetches only
+// the rounds it has never seen — one small file each — instead of
+// re-downloading the whole 4.1 MB rounds.json every snapshot cycle
+// (~55 MB/hour on a metered connection). A serve without per-round
+// files (404) falls back to the one wholesale fetch, exactly as
+// before. Throws if any wanted round is still missing afterwards
+// (the caller's failure accounting, HUNT-30 M7, takes it from there).
+async function fetchRoundsSet() {
+  const want = (feed.manifest && feed.manifest.rounds) || [];
+  const missing = want.filter((n) => !feed.cache.has(n));
+  if (missing.length) {
+    let perRoundOk = true;
+    for (const n of missing) {
+      try {
+        feed.cache.set(n, await fetchJson(FEED_ORIGIN + '/p/rounds/' + n + '.json'));
+      } catch {
+        perRoundOk = false;
+        break;
+      }
+    }
+    if (!perRoundOk) {
+      const all = await fetchJson(FEED_ORIGIN + '/p/rounds.json');
+      for (const r of (all.rounds || [])) feed.cache.set(r.round, r);
+    }
+  }
+  const keep = new Set(want);
+  for (const k of [...feed.cache.keys()]) {
+    if (!keep.has(k)) feed.cache.delete(k);
+  }
+  const set = want.map((n) => feed.cache.get(n)).filter(Boolean);
+  if (want.length && set.length < want.length) {
+    throw new Error('rounds incomplete: ' + set.length + '/' + want.length);
+  }
+  return set;
+}
+
 async function liveLoop() {
+  let exitReason = 'stale';
   while (MODE === 'live') {
     try { await refreshManifest(); } catch { /* keep last good */ }
     if (feedState() === 'dead') break;
-    if (!feed.rounds || feed.roundsSnapshot !== feed.manifest.census_snapshot_id) {
-      try {
-        feed.rounds = await fetchJson(FEED_ORIGIN + '/p/rounds.json');
-        feed.roundsSnapshot = feed.manifest.census_snapshot_id;
-      } catch {
-        await sleep(5000);
-        continue;
+    let set;
+    try {
+      set = await fetchRoundsSet();
+      if (feed.roundsFailures > 0 || feed.degraded) {
+        feed.roundsFailures = 0;
+        feed.degraded = false;
+        updateFeedLine();
       }
+    } catch {
+      // HUNT-30 M7: rounds failing while the manifest answers is a
+      // degraded feed, not a live one — say so after the second
+      // consecutive failure, and after a bounded retry window
+      // (~30 s) fall back to the labelled fixture loop rather than
+      // sitting empty under a LIVE label forever.
+      feed.roundsFailures += 1;
+      if (feed.roundsFailures >= 2 && !feed.degraded) {
+        feed.degraded = true;
+        updateFeedLine();
+      }
+      if (feed.roundsFailures >= 6) {
+        exitReason = 'unreachable';
+        break;
+      }
+      await sleep(5000);
+      continue;
     }
-    const set = (feed.rounds && feed.rounds.rounds) || [];
+    // HUNT-30 M8: until the first round is on the board, the board
+    // itself carries the loading state (the feed line says the same).
+    if (!feed.boardReady) showBanner('Loading live rounds…');
     const fresh = set.filter((r) => r.round > feed.lastPlayed);
     const toPlay = fresh.length ? fresh : set;
     for (const rd of toPlay) {
@@ -742,10 +973,12 @@ async function liveLoop() {
     if (feedState() === 'dead') break;
     await sleep(3000);
   }
-  // The feed died (data older than the manifest's own dead budget):
-  // fall back to the fixture loop, LABELLED — never pose as live.
+  // The feed died (data older than the manifest's own dead budget)
+  // or its rounds stopped loading: fall back to the fixture loop,
+  // LABELLED with the true reason (HUNT-30 M6) — never pose as live.
   MODE = 'fixture';
   feedLost = true;
+  feedLostReason = exitReason;
   updateFeedLine();
   fixtureLoop().catch((err) => showBanner('The mine is quiet — ' + err.message));
 }
@@ -760,14 +993,18 @@ async function boot() {
     try {
       await refreshManifest();
       if (feedState() === 'dead') {
+        // HUNT-30 M6: the manifest answered — the feed is STALE,
+        // not unreachable, and the label must say which.
         MODE = 'fixture';
         feedLost = true;
+        feedLostReason = 'stale';
       } else {
         MODE = 'live';
       }
     } catch {
       MODE = 'fixture';
       feedLost = true;
+      feedLostReason = 'unreachable';
     }
   }
   updateFeedLine();

@@ -345,21 +345,39 @@ export function createScene(canvas) {
   function desiredDistance() {
     // In focus the distance is the nearer of the user's zoom and the
     // focus framing — already-closer stays closer (settle, never lurch).
-    if (focusId !== null) return baseDistance * Math.min(zoomF, FOCUS_ZOOM_F);
+    // A focus armed on a dormant miner (HUNT-30 P2) does not pull the
+    // camera in while there is nothing to look at.
+    if (focusId !== null && miners && typeof miners.figurePosition === 'function'
+      && miners.figurePosition(focusId)) {
+      return baseDistance * Math.min(zoomF, FOCUS_ZOOM_F);
+    }
     return baseDistance * zoomF;
   }
 
+  // HUNT-30 P2: a focus armed on a miner who has not deployed yet
+  // must not fire minutes later. While he is dormant the camera does
+  // not move at all; if he has not appeared within FOCUS_WAIT_MS the
+  // arm expires and the camera stays ambient (his card, owned by
+  // main.js, is untouched — only the camera arm lapses).
+  const FOCUS_WAIT_MS = 5000;
+  let focusDormantSince = null;
+
   function focusMiner(id) {
-    if (id) focusId = id;
+    if (id) {
+      focusId = id;
+      focusDormantSince = null;
+    }
   }
 
   function clearFocus() {
     focusId = null;
+    focusDormantSince = null;
     desiredTarget.copy(HOME_TARGET);
   }
 
   function resetView() {
     focusId = null;
+    focusDormantSince = null;
     zoomF = 1;
     desiredTarget.copy(HOME_TARGET);
   }
@@ -382,6 +400,7 @@ export function createScene(canvas) {
     if (focusId !== null && miners && typeof miners.figurePosition === 'function') {
       const p = miners.figurePosition(focusId);
       if (p) {
+        focusDormantSince = null;
         desiredTarget.copy(p);
         desiredTarget.y += 0.15;
         // Aim below the miner so he renders above screen centre, clear
@@ -389,9 +408,35 @@ export function createScene(canvas) {
         // fraction of the visible height at the current distance), so
         // the miner holds the same screen position at every zoom —
         // ~30% of frame height in portrait, ~40% in landscape.
-        const biasFrac = camera.aspect < 1 ? 0.26 : 0.1;
+        let biasFrac = camera.aspect < 1 ? 0.26 : 0.1;
         const visH = 2 * Math.max(camDist, 1) * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+        // HUNT-30 B4: the fixed bias does not know the card's real
+        // height — a tall card (long profile, landscape) covered the
+        // focused miner. Measure the open card and aim the miner
+        // above its top edge (with margin) at every zoom; if the
+        // card eats more than half the viewport the miner goes to
+        // the top band (bias capped at 0.46) and is still not covered.
+        const prof = typeof document !== 'undefined'
+          ? document.getElementById('profile') : null;
+        if (prof && !prof.hidden) {
+          const rect = prof.getBoundingClientRect();
+          const vh = (typeof window !== 'undefined' && window.innerHeight) || 0;
+          if (rect.height > 0 && vh > 0) {
+            const need = 0.5 - (rect.top - 30) / vh;
+            biasFrac = Math.max(biasFrac, Math.min(0.46, need));
+          }
+        }
         desiredTarget.y -= biasFrac * visH;
+      } else {
+        // HUNT-30 P2: dormant focus — hold the camera still, and let
+        // the arm expire if he does not appear within the window.
+        if (focusDormantSince === null) {
+          focusDormantSince = performance.now();
+        } else if (performance.now() - focusDormantSince > FOCUS_WAIT_MS) {
+          focusId = null;
+          focusDormantSince = null;
+          desiredTarget.copy(HOME_TARGET);
+        }
       }
     }
 
@@ -782,7 +827,13 @@ export function createScene(canvas) {
       miners.setTagStyle({
         scaleF: THREE.MathUtils.clamp(camDist / 30, 0.8, 1.45),
         opacity: qualityStage >= 1 ? 0.55 : 0.92,
-        visible: qualityStage < 2
+        visible: qualityStage < 2,
+        // HUNT-30 B6: the plate layer culls itself against the real
+        // screen — it needs the camera and the viewport to know which
+        // plates would overlap.
+        camera,
+        viewW: canvas.clientWidth || window.innerWidth || 1,
+        viewH: canvas.clientHeight || window.innerHeight || 1
       });
     }
 
@@ -927,6 +978,7 @@ export function createScene(canvas) {
         // desired target already holds the current aim, so the pan
         // continues from exactly where the camera was looking.
         focusId = null;
+        focusDormantSince = null;
       }
       panBy(panSession, s.x - panSession.downX, s.y - panSession.downY);
     }

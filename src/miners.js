@@ -408,19 +408,57 @@ export function createMiners(deps) {
     };
   }
 
+  // Figure pool (HUNT-30 P4): figures are built ONCE per miner
+  // identity and reused across rounds — a round boundary is a data
+  // reset (onRoundReset), not a rebuild. The old build-per-round
+  // created 3 fresh canvas textures per miner per round (465 per
+  // live round) and disposed none of them, ever. A figure leaves
+  // the pool only when its miner leaves the roster, and then its
+  // tag textures and sprite material are disposed explicitly. (The
+  // shared geometries and the material cache are per-scene, not
+  // per-figure, and are not disposed.)
+  const pool = new Map();
+
+  function disposeFigure(m) {
+    m.tagTexN.dispose();
+    m.tagTexS.dispose();
+    m.tagTexM.dispose();
+    if (m.tag) m.tag.material.dispose();
+  }
+
   function setMiners(records) {
-    for (const m of miners) group.remove(m.figure);
+    const keep = new Set();
+    for (const r of records) keep.add(r.id);
+    for (const [id, m] of pool) {
+      if (!keep.has(id)) {
+        group.remove(m.figure);
+        disposeFigure(m);
+        pool.delete(id);
+      }
+    }
     miners.length = 0;
     byId.clear();
     overflowCounts.clear();
     hopsLive = 0;
 
     records.forEach((record, index) => {
-      const m = buildFigure(record, index);
+      let m = pool.get(record.id);
+      if (!m) {
+        m = buildFigure(record, index);
+        pool.set(record.id, m);
+      } else {
+        m.record = record;
+        m.index = index;
+      }
       miners.push(m);
       byId.set(m.id, m);
-      group.add(m.figure);
+      if (m.figure.parent !== group) group.add(m.figure);
     });
+    // HUNT-30 P3: the tag variants are a function of the persistent
+    // selection/mine state, so a rebuild re-applies them here, in
+    // the rebuild itself — the selected miner's gold plate survives
+    // a round rollover by construction, not by call-order luck.
+    refreshTags();
   }
 
   // The deserved tile, recomputed on each of the miner's deploys from
@@ -878,6 +916,40 @@ export function createMiners(deps) {
     beacon.scale.set(s, 1, s);
   }
 
+  // ---- plate culling (HUNT-30 B6) ----
+  // At fixture scale every plate could show. At 155 miners the plates
+  // are ~39 CSS px wide on ~12 px centres and collapse into one
+  // illegible mass (the hunt measured 640 overlapping pairs, 132 of
+  // 134 plates in at least one overlap). The plate layer now culls
+  // itself against the real screen each frame: plates are admitted
+  // greedily — marked miners (selected / your-mine) first, then by
+  // round weight — and a plate shows only if its screen rect clears
+  // every plate already admitted. A culled miner keeps a small dot:
+  // presence without pretending to be readable. His figure, ring and
+  // beacon are untouched, his figure still taps to select him, and
+  // the plate itself returns the moment the view thins out (zoom,
+  // pan, a sparser round). Dots are not plates and are not picks.
+  let dotTex = null;
+  function getDotTex() {
+    if (dotTex) return dotTex;
+    const cv = document.createElement('canvas');
+    cv.width = 64;
+    cv.height = 64;
+    const g = cv.getContext('2d');
+    g.beginPath();
+    g.arc(32, 32, 21, 0, Math.PI * 2);
+    g.fillStyle = 'rgba(242,234,216,0.85)';
+    g.fill();
+    g.lineWidth = 5;
+    g.strokeStyle = 'rgba(10,8,6,0.55)';
+    g.stroke();
+    dotTex = new THREE.CanvasTexture(cv);
+    dotTex.colorSpace = THREE.SRGBColorSpace;
+    return dotTex;
+  }
+
+  const tagProj = new THREE.Vector3();
+
   // Tag presentation driven by the scene each frame: scaleF tracks the
   // camera distance (tags hold a readable screen size across zoom),
   // opacity/visible come from the quality governor (tags fade before
@@ -887,11 +959,83 @@ export function createMiners(deps) {
     if (!style) return;
     const baseScale = typeof style.scaleF === 'number' ? style.scaleF : 1;
     const baseOpacity = typeof style.opacity === 'number' ? style.opacity : 0.92;
+    const layerOn = style.visible !== false;
+    const camera = style.camera || null;
+    const viewW = style.viewW || 0;
+    const viewH = style.viewH || 0;
+    const canCull = !!(camera && viewW > 0 && viewH > 0);
+
+    if (canCull && layerOn) {
+      const order = [];
+      for (const m of miners) {
+        if (m.tag && m.state !== 'dormant') order.push(m);
+      }
+      order.sort((a, b) => {
+        const am = (a.id === selectedId || a.id === mineId) ? 0 : 1;
+        const bm = (b.id === selectedId || b.id === mineId) ? 0 : 1;
+        if (am !== bm) return am - bm;
+        if (b.total !== a.total) return b.total - a.total;
+        return a.index - b.index;
+      });
+      const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+      const admitted = [];
+      for (const m of order) {
+        m.tag.getWorldPosition(tagProj);
+        const dist = tagProj.distanceTo(camera.position);
+        tagProj.project(camera);
+        if (tagProj.z > 1 || tagProj.z < -1
+          || Math.abs(tagProj.x) > 1.15 || Math.abs(tagProj.y) > 1.15) {
+          m.tagCull = 'off';
+          continue;
+        }
+        const marked = m.id === selectedId || m.id === mineId;
+        const f = baseScale * (marked ? 1.12 : 1);
+        const halfWPx = ((1.48 * f * 0.5) / (dist * tanV * camera.aspect)) / 2 * viewW;
+        const halfHPx = ((0.32 * f * 0.5) / (dist * tanV)) / 2 * viewH;
+        const cx = (tagProj.x + 1) / 2 * viewW;
+        const cy = (1 - tagProj.y) / 2 * viewH;
+        const rect = {
+          l: cx - halfWPx - 3, r: cx + halfWPx + 3,
+          t: cy - halfHPx - 3, b: cy + halfHPx + 3
+        };
+        let hit = false;
+        for (const a of admitted) {
+          if (rect.l < a.r && rect.r > a.l && rect.t < a.b && rect.b > a.t) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) m.tagCull = 'dot';
+        else {
+          m.tagCull = 'plate';
+          admitted.push(rect);
+        }
+      }
+    }
+
     for (const m of miners) {
       if (!m.tag) continue;
-      m.tag.visible = style.visible !== false && m.state !== 'dormant';
-      const marked = m.id === selectedId || m.id === mineId;
+      const sel = m.id === selectedId;
+      const mine = m.id === mineId;
+      const marked = sel || mine;
       const f = baseScale * (marked ? 1.12 : 1);
+      if (!layerOn || m.state === 'dormant') {
+        m.tag.visible = false;
+        continue;
+      }
+      if (canCull && m.tagCull === 'off') {
+        m.tag.visible = false;
+        continue;
+      }
+      if (canCull && m.tagCull === 'dot') {
+        m.tag.visible = true;
+        m.tag.material.map = getDotTex();
+        m.tag.scale.set(0.16, 0.16, 1);
+        m.tag.material.opacity = Math.min(baseOpacity, 0.8);
+        continue;
+      }
+      m.tag.visible = true;
+      m.tag.material.map = sel ? m.tagTexS : mine ? m.tagTexM : m.tagTexN;
       m.tag.scale.set(1.48 * f, 0.32 * f, 1);
       m.tag.material.opacity = marked ? 1 : baseOpacity;
     }
@@ -909,6 +1053,9 @@ export function createMiners(deps) {
     let bestDist = Infinity;
     for (const m of miners) {
       if (!m.tag || !m.tag.visible || m.state === 'dormant') continue;
+      // A culled plate shows as a dot (HUNT-30 B6) — a dot is not a
+      // plate and does not pick; the figure underneath still does.
+      if (m.tagCull === 'dot' || m.tagCull === 'off') continue;
       m.tag.getWorldPosition(tagV);
       const dist = tagV.distanceTo(camera.position);
       tagV.project(camera);

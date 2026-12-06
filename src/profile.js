@@ -69,6 +69,12 @@ export function createProfileTracker() {
         break;
       }
       case 'round_close': {
+        // `wins` counts rounds where the miner had deployed on the
+        // winning tile — PRESENCE, at any amount (HUNT-30 M5: a flat
+        // spreader touches every tile, so he "won" 93%-of-rounds
+        // under the old 'Wins' label; the stat is now labelled
+        // 'Rounds on winning tile' everywhere it is printed, which
+        // is exactly what this counts — no more, no less).
         for (const [id, c] of current) {
           if (c.tiles.has(ev.winning_tile)) agg(id).wins += 1;
         }

@@ -3,23 +3,61 @@ import * as THREE from 'three';
 export function createParticles(scene, capacity = 6000) {
   const positions = new Float32Array(capacity * 3);
   const colors = new Float32Array(capacity * 3);
+  // Per-particle size (HUNT-30 P7): size used to live on the single
+  // shared PointsMaterial, so every burst rewrote the size of ALL
+  // live particles — a motherlode geyser resized the gold win burst
+  // already in flight and vice versa. Size is now a geometry
+  // attribute, written per particle at spawn; the shader applies
+  // the same attenuation PointsMaterial used (size * scale / -mv.z,
+  // scale = half the drawing-buffer height).
+  const sizes = new Float32Array(capacity);
 
   for (let i = 0; i < capacity; i++) {
     positions[i * 3 + 1] = -999;
+    sizes[i] = 1;
   }
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute('psize', new THREE.BufferAttribute(sizes, 1));
 
-  const material = new THREE.PointsMaterial({
-    size: 1,
+  const material = new THREE.ShaderMaterial({
     vertexColors: true,
-    sizeAttenuation: true,
     transparent: true,
     depthWrite: false,
-    blending: THREE.AdditiveBlending
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uScale: { value: 400 }
+    },
+    vertexShader: [
+      'attribute float psize;',
+      'uniform float uScale;',
+      'varying vec3 vColor;',
+      'void main() {',
+      '  vColor = color;',
+      '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+      '  gl_PointSize = psize * uScale / max(0.1, -mv.z);',
+      '  gl_Position = projectionMatrix * mv;',
+      '}'
+    ].join('\n'),
+    fragmentShader: [
+      'varying vec3 vColor;',
+      'void main() {',
+      '  gl_FragColor = vec4(vColor, 1.0);',
+      '}'
+    ].join('\n')
   });
+
+  function syncScale() {
+    const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+    const h = (typeof window !== 'undefined' && window.innerHeight) || 800;
+    material.uniforms.uScale.value = 0.5 * h * dpr;
+  }
+  syncScale();
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', syncScale);
+  }
 
   const points = new THREE.Points(geometry, material);
   points.frustumCulled = false;
@@ -51,8 +89,6 @@ export function createParticles(scene, capacity = 6000) {
       gravity = 5
     } = opts;
 
-    material.size = size;
-
     let n = count >= 1 ? Math.max(1, Math.round(count * countScale)) : 0;
     if (n <= 0) return;
     n = Math.min(n, capacity);
@@ -81,6 +117,7 @@ export function createParticles(scene, capacity = 6000) {
       positions[i3] = x;
       positions[i3 + 1] = y;
       positions[i3 + 2] = z;
+      sizes[i] = size;
 
       velX[i] = vx;
       velY[i] = vy;
@@ -101,6 +138,7 @@ export function createParticles(scene, capacity = 6000) {
     cursor = (cursor + spawned) % capacity;
     geometry.attributes.position.needsUpdate = true;
     geometry.attributes.color.needsUpdate = true;
+    geometry.attributes.psize.needsUpdate = true;
   }
 
   function update(dtSec) {

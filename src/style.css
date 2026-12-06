@@ -69,7 +69,14 @@ body {
   left: 50%;
   bottom: 68px;
   transform: translateX(-50%);
-  white-space: nowrap;
+  /* HUNT-30 B1: the pill must fit the phone at every content length —
+     nowrap let it grow past both screen edges (the leader figure,
+     the one exact number the plinth+heat rework promised as text,
+     was off-screen). It wraps to a second line instead. */
+  max-width: calc(100vw - 16px);
+  white-space: normal;
+  text-align: center;
+  line-height: 1.45;
   font-size: 13px;
   letter-spacing: 0.06em;
   color: rgba(232, 217, 189, 0.85);
@@ -161,6 +168,7 @@ body {
 
 .p-close {
   flex: 0 0 auto;
+  position: relative;
   width: 30px;
   height: 30px;
   border-radius: 999px;
@@ -400,6 +408,7 @@ body {
 
 .star {
   flex: 0 0 auto;
+  position: relative;
   width: 32px;
   height: 32px;
   border-radius: 999px;
@@ -415,6 +424,57 @@ body {
 .star.on {
   color: #ffd76a;
   border-color: rgba(232, 179, 61, 0.6);
+}
+
+/* HUNT-30 P6: the fiddliest taps in the app (star 32px, profile close
+   30px, tab buttons ~40px) get >=44px hit areas via invisible
+   pseudo-element padding — the visible glyphs and the layout do not
+   move, only the target grows to the platform's guidance. */
+.star::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: 999px;
+}
+
+.p-close::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 999px;
+}
+
+#tabs button {
+  position: relative;
+}
+
+#tabs button::after {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
+}
+
+/* HUNT-30 B3: WebGL unavailable — an honest full-screen message over
+   the (never-started) pit. Facts/feed lines (z 2) and the tab bar
+   (z 6) stay readable and usable around it. */
+#webgl-fallback {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  background: #0b0705;
+  color: #f2ead8;
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+#facts-line,
+#feed-line {
+  z-index: 2;
 }
 
 .fav-grid {

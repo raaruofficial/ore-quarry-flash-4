@@ -21,6 +21,10 @@ export function createRoundState() {
   return {
     round: null,
     miners: new Map(),
+    // Miners who have deployed at least once in the open round
+    // (HUNT-30 M1: the facts line counts THESE, not the roster —
+    // a roster miner who never deploys is not mining).
+    deployed_miners: new Set(),
     tiles: Array.from({ length: 25 }, (_, tile) => ({
       tile,
       deployed_lamports: 0,
@@ -43,6 +47,7 @@ export function applyEvent(state, ev) {
     case "round_open": {
       state.round = ev.round;
       state.miners = new Map((ev.miners || []).map((m) => [m.id, m]));
+      state.deployed_miners = new Set();
       for (const tile of state.tiles) {
         tile.deployed_lamports = 0;
         tile.miner_count = 0;
@@ -57,6 +62,7 @@ export function applyEvent(state, ev) {
     case "deploy": {
       const tile = state.tiles[ev.tile];
       if (tile) {
+        state.deployed_miners.add(ev.miner);
         tile.deployed_lamports += ev.amount_lamports;
         if (!tile.miners.has(ev.miner)) {
           tile.miners.add(ev.miner);
@@ -149,7 +155,12 @@ export class EventPlayer {
     } else {
       const delta = nowMs - this._lastTickMs;
       if (delta > 0) {
-        this._offsetMs += delta * this._speed;
+        // Catch-up cap (HUNT-30 B2): a hidden tab, a locked phone or
+        // a frozen frame stops rAF while the wall clock runs; the
+        // returning tick must not dump the whole absence into one
+        // burst of events. Playback resumes from where it paused —
+        // at most one playback second is ever applied per tick.
+        this._offsetMs += Math.min(delta, 1000) * this._speed;
         this._lastTickMs = nowMs;
       }
     }
@@ -183,7 +194,16 @@ export async function loadFixtureRound(fetchJson, name) {
 }
 
 export function formatSol(lamports) {
-  return (lamports / 1e9).toFixed(4);
+  const v = Number(lamports) || 0;
+  if (v === 0) return '0.0000';
+  const sol = v / 1e9;
+  if (Math.abs(sol) >= 0.0001) return sol.toFixed(4);
+  // Tiny but real (HUNT-30 M2): a fixed 4dp printed any total under
+  // 0.00005 SOL as exactly "0.0000" — a miner who deployed 1,650
+  // lamports across all 25 tiles read as zero. Below the 4dp floor,
+  // print enough decimals that a nonzero value never reads as zero.
+  const decimals = Math.min(15, Math.ceil(-Math.log10(Math.abs(sol))) + 3);
+  return sol.toFixed(decimals);
 }
 
 export function formatOre(atomic) {
