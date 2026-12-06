@@ -87,6 +87,27 @@ spread 0.084, max plinth 0.062), lopsided tile saturated at heat
 losers sunk to a 0.012 median; frames reviewed to the last frame,
 EMULATION-PROVEN (fix ledger 284).
 
+HEAT RAMP — OWNER RULING 2026-12-05 21:34 PST (resolves owner-call
+O2): the HAUNT navy->blue->green ramp is REPLACED. What broke: the
+stack rework re-based heat on share-of-round (average tile = heat
+0.25), which compressed the whole field into the old ramp's cold
+third — over the warm ground those blues read as a purple field
+and the warm end was never reached ("completely glitched", owner,
+from his phone). The ramp now reads yellow -> orange -> red as it
+heats; purple survives only as a muted accent in the cold sliver
+(0 < heat <= ~0.16) and at heat 0 a tile is pure ground tone —
+zero purple tiles at rest, purple always a cold minority in play
+(the budget the colour rig asserts). The PLINTH is unchanged —
+purely share-driven, capped, exactly as above. The COLOUR is now
+share + life: recent deploy activity (size-weighted impulses,
+~5 s decay) and the deploy flash can warm a tile above its share
+heat the moment money lands; it cools back to its share heat as
+the moment passes, dies with the field through the close
+sequence, and never carries into the next round. Proven by the
+colour rig (`~/workspace/ore-intel/quarry/colour.js`: rest,
+monotonicity, purple budget, whale saturation, winner gold,
+decay, rendered pixels) alongside the standing gates.
+
 ## Round lifecycle (owner catches 2026-12-05 14:58-59 PST)
 The two seams of a round are designed, not incidental. START: a
 miner used to pop in on his FIRST deploy's tile — and since most

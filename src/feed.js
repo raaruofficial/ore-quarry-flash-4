@@ -100,6 +100,7 @@ export class EventPlayer {
         ? this.events[this.events.length - 1].t - this.origin
         : 0;
     this.listeners = [];
+    this._tickBudget = Infinity;
     this._playing = false;
     this._offsetMs = 0;
     this._speed = 1;
@@ -135,6 +136,11 @@ export class EventPlayer {
     while (this._emitted < this.events.length) {
       const ev = this.events[this._emitted];
       if (ev.t - this.origin > this._offsetMs) break;
+      // Per-tick event budget (HUNT-30 B2): a tick never applies
+      // more than this many events, however far playback jumped —
+      // the remainder lands on the next tick, in order.
+      if (this._tickBudget <= 0) break;
+      this._tickBudget -= 1;
       this._emitted += 1;
       for (const fn of this.listeners) fn(ev);
     }
@@ -144,6 +150,7 @@ export class EventPlayer {
     this._offsetMs = offsetMs;
     this._emitted = 0;
     this._lastTickMs = null;
+    this._tickBudget = Infinity; // an explicit seek is a deliberate jump
     this._emitDue();
   }
 
@@ -159,12 +166,14 @@ export class EventPlayer {
         // a frozen frame stops rAF while the wall clock runs; the
         // returning tick must not dump the whole absence into one
         // burst of events. Playback resumes from where it paused —
-        // at most one playback second is ever applied per tick.
+        // at most one playback second, and at most 90 events, are
+        // ever applied per tick.
         this._offsetMs += Math.min(delta, 1000) * this._speed;
         this._lastTickMs = nowMs;
       }
     }
 
+    this._tickBudget = 90;
     this._emitDue();
   }
 

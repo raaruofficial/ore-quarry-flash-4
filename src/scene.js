@@ -41,15 +41,34 @@ function shareHeat(share) {
 const AZ_BASE = (45 * Math.PI) / 180;
 const EL_BASE = (41 * Math.PI) / 180;
 
-// HAUNT Light's thermal ramp (ore-intel/light, haunt-light.html HEAT_STOPS):
-// cold navy -> blue -> green -> amber -> red hot. Mirrored verbatim so the
-// Quarry's tile heat speaks HAUNT's language.
+// The tile heat ramp (OWNER RULING 2026-12-05 21:34 PST, resolving
+// owner-call O2): heat reads like HAUNT — yellow -> orange -> red
+// as it heats. Purple is a SPARSE COLD ACCENT, never the field's
+// default: it lives only in the first sliver of the ramp (heat
+// <= ~0.16, the coldest tiles), muted, and at heat 0 the tile is
+// pure ground tone (tint and emissive are both 0 there), so at
+// rest the purple count is exactly ZERO. The ramp this replaces
+// (HAUNT Light's navy -> blue -> green -> amber -> red, mirrored
+// 2026-12-04) put the ramp's cold half under most of the field
+// once the stack rework (4ee5ae0) re-based heat on share-of-round:
+// average share maps to heat 0.25, so the bulk of tiles lived in
+// the navy/blue band, which over the warm ground read as a purple
+// field with the warm end missing — the glitch the owner called
+// from his phone. Root cause named: the share re-base compressed
+// the field into the old ramp's cold third; the ramp's warm half
+// was never reached by ordinary tiles.
+// PURPLE BUDGET (implemented, and asserted by the colour rig):
+// purple-dominant colour only for 0 < heat <= 0.16; at rest
+// (heat 0) zero purple tiles; in play, purple-band tiles are
+// always among the field's coldest and stay a minority.
 const HEAT_STOPS = [
-  new THREE.Color(0x0a1020),
-  new THREE.Color(0x1e40af),
-  new THREE.Color(0x10b981),
-  new THREE.Color(0xf59e0b),
-  new THREE.Color(0xef4444)
+  new THREE.Color(0x584a78), // 0.00 muted purple (cold accent, unseen at rest: tint=0)
+  new THREE.Color(0x6a53a8), // 0.10 purple accent peak
+  new THREE.Color(0xb45309), // 0.24 deep amber bridge
+  new THREE.Color(0xf59e0b), // 0.42 amber
+  new THREE.Color(0xffcf3f), // 0.60 yellow
+  new THREE.Color(0xf97316), // 0.78 orange
+  new THREE.Color(0xef4444)  // 1.00 red hot
 ];
 
 const CAMERA_TARGET = new THREE.Vector3(-1.13, 0, -1.13);
@@ -160,7 +179,11 @@ export function createScene(canvas) {
       baseColor: mat.color.clone(),
       lamports: 0,   // this tile's deployed total this round
       flash: 0,      // deploy flash (HAUNT language)
-      shown: 0,      // smoothed share-heat 0..1 (drives heat + plinth)
+      shown: 0,      // smoothed share-heat 0..1 (drives the plinth)
+      act: 0,        // activity warmth (owner ruling 2026-12-05):
+                     // deploy impulses, decaying — the colour's
+                     // living component, on top of the share heat
+      colHeat: 0,    // the heat value the colour actually wore last frame
       rise: 0,       // smoothed plinth rise, world units
       flare: 0,      // winner / motherlode flare 0..1
       flareRate: 0.7 // flare decay per second while flare > 0
@@ -422,7 +445,11 @@ export function createScene(canvas) {
           const rect = prof.getBoundingClientRect();
           const vh = (typeof window !== 'undefined' && window.innerHeight) || 0;
           if (rect.height > 0 && vh > 0) {
-            const need = 0.5 - (rect.top - 30) / vh;
+            // The bias shifts the aim in WORLD Y; at the camera's
+            // elevation a world-Y offset projects onto the screen at
+            // cos(elevation) — divide it out, or the correction
+            // systematically undershoots by a quarter.
+            const need = (0.5 - (rect.top - 30) / vh) / Math.cos(EL_BASE);
             biasFrac = Math.max(biasFrac, Math.min(0.46, need));
           }
         }
@@ -532,6 +559,7 @@ export function createScene(canvas) {
       const target = exiting ? 0 : shareHeat(share);
       surf.shown += (target - surf.shown) * blend;
       if (surf.flash > 0) surf.flash = Math.max(0, surf.flash - dt * 2.2);
+      if (surf.act > 0) surf.act *= Math.exp(-dt / 5);
       if (surf.flare > 0) surf.flare = Math.max(0, surf.flare - dt * surf.flareRate);
 
       // ---- plinth: the tile slab itself rises with its share ----
@@ -556,12 +584,27 @@ export function createScene(canvas) {
       surf.mesh.position.y = -TILE_THICKNESS / 2 + surf.rise / 2;
 
       // ---- surface heat ----
-      const effHeat = Math.min(1, surf.shown + surf.flare * 0.35);
+      // The colour's heat is the LIVING value (owner ruling
+      // 2026-12-05): the smoothed share heat, raised by whatever is
+      // warmer right now — recent deploy activity, or the deploy
+      // flash itself — so a tile warms the moment money lands on
+      // it and cools back to its share as the moment passes. The
+      // lift is CAPPED at +0.30 above the tile's own share heat:
+      // activity may warm a tile, never let it out-read a tile
+      // holding much more of the round — more share never reads
+      // colder (the same ruling's monotonicity law). The plinth
+      // above stays purely share-driven (settled law); the colour
+      // is share + life, bounded by share. At heat 0 the tint and
+      // the emissive are both 0: the tile is its ground tone.
+      const actHeat = Math.max(surf.act * 0.5, surf.flash * 0.45);
+      const colHeat = Math.max(surf.shown, Math.min(actHeat, surf.shown + 0.3));
+      const effHeat = Math.min(1, colHeat + surf.flare * 0.35);
+      surf.colHeat = effHeat;
       heatRamp(effHeat, heatColor);
       const breath = 0.88 + 0.12 * Math.sin((elapsed * Math.PI * 2) / 3.4 + i * 0.7);
 
-      let tint = 0.38 * effHeat;
-      let intensity = effHeat * 0.85 * breath + surf.flash * 0.9 + surf.flare * 1.1;
+      let tint = 0.85 * effHeat;
+      let intensity = effHeat * effHeat * 1.15 * breath + surf.flash * 0.9 + surf.flare * 1.1;
       surf.material.emissive.copy(heatColor);
 
       if (heatState.settled) {
@@ -578,8 +621,8 @@ export function createScene(canvas) {
       if (exiting) {
         // Cooling with the field: no winner override survives into
         // the exit — the gold dies with the round.
-        tint = 0.38 * effHeat;
-        intensity = effHeat * 0.85 * breath + surf.flash * 0.9 + surf.flare * 1.1;
+        tint = 0.85 * effHeat;
+        intensity = effHeat * effHeat * 1.15 * breath + surf.flash * 0.9 + surf.flare * 1.1;
         surf.material.emissive.copy(heatColor);
       }
 
@@ -608,6 +651,8 @@ export function createScene(canvas) {
       surf.lamports = 0;
       surf.flash = 0;
       surf.shown = 0;
+      surf.act = 0;
+      surf.colHeat = 0;
       surf.rise = 0;
       surf.flare = 0;
       surf.mesh.scale.y = 1;
@@ -632,6 +677,15 @@ export function createScene(canvas) {
     tileSurfaces[tile].lamports += amount;
     totalLamports += amount;
     tileSurfaces[tile].flash = 1;
+    // Activity warmth (owner ruling 2026-12-05): every deploy lands
+    // as heat NOW, weighted by its size against the round so far —
+    // a whale deploy spikes its tile warm the moment it lands, a
+    // dust deploy gives a small bump. It decays over ~5 s back
+    // toward the tile's share heat, so the map is alive with the
+    // round's rhythm, not a static end-state choropleth.
+    const surfA = tileSurfaces[tile];
+    surfA.act = Math.min(1.6, surfA.act + 0.3
+      + (totalLamports > 0 ? (amount / totalLamports) * 3 : 0));
 
     if (miners && typeof miners.onDeploy === 'function') {
       miners.onDeploy(ev.miner, tile, amount, ev.t);
@@ -755,7 +809,22 @@ export function createScene(canvas) {
   // ---------------- governor ----------------
   let fpsEstimate = 60;
   let lowTime = 0;
+  let highTime = 0;
   let qualityStage = 0;
+
+  function applyStage(stage) {
+    qualityStage = stage;
+    if (stage === 0) {
+      fx.setCountScale(1);
+      world.setQuality(0);
+    } else if (stage === 1) {
+      fx.setCountScale(0.6);
+      world.setQuality(1);
+    } else {
+      fx.setCountScale(0.35);
+      world.setQuality(2);
+    }
+  }
 
   function updateGovernor(dt, rawDt) {
     const instant = 1 / Math.max(rawDt, 0.001);
@@ -768,15 +837,32 @@ export function createScene(canvas) {
     }
 
     if (qualityStage === 0 && lowTime >= 3) {
-      fx.setCountScale(0.6);
-      world.setQuality(1);
-      qualityStage = 1;
+      applyStage(1);
       lowTime = 0;
     } else if (qualityStage === 1 && lowTime >= 3) {
-      fx.setCountScale(0.35);
-      world.setQuality(2);
-      qualityStage = 2;
+      applyStage(2);
       lowTime = 0;
+    }
+
+    // Recovery (HUNT-30 P9): the governor used to be a one-way
+    // ratchet — a transient slow patch cost the session its
+    // particles and name tags until reload. Now a sustained return
+    // to health steps the stage back down, one stage at a time.
+    // Hysteresis is deliberate: degrade needs <45 fps for 3 s,
+    // recovery needs >=55 fps for 5 s, so the stage cannot flap.
+    if (qualityStage > 0) {
+      if (fpsEstimate >= 55) {
+        highTime += dt;
+      } else {
+        highTime = 0;
+      }
+      if (highTime >= 5) {
+        applyStage(qualityStage - 1);
+        highTime = 0;
+        lowTime = 0;
+      }
+    } else {
+      highTime = 0;
     }
   }
 
@@ -905,7 +991,21 @@ export function createScene(canvas) {
     for (const hit of hits) {
       let obj = hit.object;
       while (obj && !obj.userData.minerId) obj = obj.parent;
-      if (obj) return obj.userData.minerId;
+      if (obj) {
+        const id = obj.userData.minerId;
+        // HUNT-30 B7: three.js' raycaster does not skip invisible
+        // objects, and dormant figures are parked — meshes live, at
+        // (0,-50,0) under the pit — so a tap on bare ground whose ray
+        // crossed the parked cluster selected a miner who was not on
+        // the board. A dormant figure is never a pick: skip to the
+        // next hit (a standing figure behind him can still be his
+        // tap's rightful owner).
+        if (miners && typeof miners.figurePosition === 'function'
+          && !miners.figurePosition(id)) {
+          continue;
+        }
+        return id;
+      }
     }
     return null;
   }
@@ -1045,6 +1145,10 @@ export function createScene(canvas) {
     };
   }
 
+  function tagStates() {
+    return miners && typeof miners.tagStates === 'function' ? miners.tagStates() : [];
+  }
+
   function tagScreenPos(id) {
     if (!miners || typeof miners.tagPosition !== 'function') return null;
     const pos = miners.tagPosition(id);
@@ -1104,6 +1208,37 @@ export function createScene(canvas) {
     }));
   }
 
+  // Colour proof surface (owner ruling 2026-12-05): what each tile
+  // is actually wearing — the living heat value, the diffuse colour,
+  // the emissive colour and its intensity — so the colour rig can
+  // assert the ramp's promises on the app's own state, and pair it
+  // with rendered-pixel samples at tileScreenPos.
+  function tileHeat() {
+    return tileSurfaces.map((surf, tile) => ({
+      tile,
+      share: totalLamports > 0 ? surf.lamports / totalLamports : 0,
+      heat: Math.round(surf.colHeat * 1000) / 1000,
+      shareHeat: Math.round(surf.shown * 1000) / 1000,
+      color: '#' + surf.material.color.getHexString(),
+      emissive: '#' + surf.material.emissive.getHexString(),
+      emissiveIntensity: Math.round(surf.material.emissiveIntensity * 1000) / 1000,
+      winner: heatState.settled && heatState.winner === tile,
+      settled: heatState.settled,
+      phase: miners && typeof miners.closePhase === 'function' ? miners.closePhase() : 'open'
+    }));
+  }
+
+  function tileScreenPos(tile) {
+    const c = tileCenter(tile);
+    projectedV.set(c.x, 0.1, c.z);
+    projectedV.project(camera);
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: rect.left + (projectedV.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-projectedV.y * 0.5 + 0.5) * rect.height
+    };
+  }
+
   resize();
 
   return {
@@ -1118,6 +1253,8 @@ export function createScene(canvas) {
     closeSettled,
     lifecycle,
     tileWeights,
+    tileHeat,
+    tileScreenPos,
     setMinerTapHandler,
     setSelectedMiner,
     setMineMiner,
@@ -1127,6 +1264,7 @@ export function createScene(canvas) {
     clearFocus,
     resetView,
     interactionState,
-    tagScreenPos
+    tagScreenPos,
+    tagStates
   };
 }

@@ -1005,9 +1005,14 @@ export function createMiners(deps) {
             break;
           }
         }
-        if (hit) m.tagCull = 'dot';
-        else {
+        if (hit) {
+          m.tagCull = 'dot';
+          const dHw = ((0.16 * 0.5) / (dist * tanV * camera.aspect)) / 2 * viewW;
+          const dHh = ((0.16 * 0.5) / (dist * tanV)) / 2 * viewH;
+          m.tagRectPx = { cx, cy, hw: dHw, hh: dHh };
+        } else {
           m.tagCull = 'plate';
+          m.tagRectPx = { cx, cy, hw: halfWPx, hh: halfHPx };
           admitted.push(rect);
         }
       }
@@ -1021,6 +1026,10 @@ export function createMiners(deps) {
       const f = baseScale * (marked ? 1.12 : 1);
       if (!layerOn || m.state === 'dormant') {
         m.tag.visible = false;
+        if (m.state === 'dormant') {
+          m.tagCull = 'dormant';
+          m.tagRectPx = null;
+        }
         continue;
       }
       if (canCull && m.tagCull === 'off') {
@@ -1151,5 +1160,25 @@ export function createMiners(deps) {
     return m.tag.getWorldPosition(new THREE.Vector3());
   }
 
-  return { group, setMiners, onDeploy, onRoundReset, onRoundClose, update, snapshot, setSelected, setMine, figurePosition, probe, updateRing, setTagStyle, pickTag, tagPosition, liveryFor: livery, closePhase, closeSettled, lifecycle };
+  // Verification probe (HUNT-30 B6): every miner's plate state as
+  // last computed by setTagStyle — plate/dot/off/dormant plus the
+  // screen rect (CSS px: centre + half sizes) the plate or dot
+  // occupies, so a rig can count real overlaps instead of guessing.
+  function tagStates() {
+    return miners.map((m) => ({
+      id: m.id,
+      mode: m.state === 'dormant' ? 'dormant' : (m.tagCull || 'plate'),
+      // Which plate variant the figure actually wears right now
+      // (HUNT-30 P3's question, answered from the live material).
+      variant: !m.tag ? 'none'
+        : m.tag.material.map === m.tagTexS ? 'selected'
+        : m.tag.material.map === m.tagTexM ? 'mine'
+        : m.tag.material.map === m.tagTexN ? 'normal'
+        : 'dot',
+      rect: m.tagRectPx || null,
+      total: m.total
+    }));
+  }
+
+  return { group, setMiners, onDeploy, onRoundReset, onRoundClose, update, snapshot, setSelected, setMine, figurePosition, probe, updateRing, setTagStyle, pickTag, tagPosition, tagStates, liveryFor: livery, closePhase, closeSettled, lifecycle };
 }

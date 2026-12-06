@@ -72,7 +72,11 @@ body {
   /* HUNT-30 B1: the pill must fit the phone at every content length —
      nowrap let it grow past both screen edges (the leader figure,
      the one exact number the plinth+heat rework promised as text,
-     was off-screen). It wraps to a second line instead. */
+     was off-screen). It wraps to a second line instead. width:
+     max-content matters: a left:50% shrink-to-fit box otherwise
+     sizes against only the right half of the screen and wraps
+     twice as much as it needs to. */
+  width: max-content;
   max-width: calc(100vw - 16px);
   white-space: normal;
   text-align: center;
@@ -509,6 +513,14 @@ body {
   border-radius: 8px;
 }
 
+/* HUNT-30 M10: a favourite who is not in the current round still
+   lists — greyed, noted, unstar-able, but with no miner on the
+   board to jump to. */
+.fav-chip.off {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .fav-meta {
   flex: 1;
   min-width: 0;
@@ -546,6 +558,15 @@ body {
   padding: 4px 12px;
   pointer-events: none;
   user-select: none;
+}
+
+/* On phones the facts pill wraps to two lines (HUNT-30 B1) and
+   grows upward into the feed line's band — lift the feed line
+   clear of the wrapped pill. */
+@media (max-width: 560px) {
+  #feed-line {
+    bottom: 128px;
+  }
 }
 
 #feed-line.live {

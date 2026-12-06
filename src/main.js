@@ -318,6 +318,10 @@ function renderProfile() {
 function openProfile(id) {
   if (!recordsById.has(id)) return;
   openProfileId = id;
+  // HUNT-30 P8: one owner of the dock — opening a profile closes
+  // the tab panel (switchTab closes the profile in the other
+  // direction). The two overlays never stack.
+  if (!panelEl.hidden) switchTab('pit');
   scene.setSelectedMiner(id);
   profileEl.hidden = false;
   renderProfile();
@@ -433,18 +437,37 @@ function renderFavs() {
   const rankOf = new Map(ranks.map((r, i) => [r.id, i + 1]));
   const solOf = new Map(ranks.map((r) => [r.id, r.sol]));
   const st = panelEl.scrollTop;
-  const favRecords = favourites.list()
-    .map((id) => recordsById.get(id))
-    .filter((r) => !!r);
+  // HUNT-30 M10: the tab lists EVERY stored favourite. It used to
+  // map the list through the current round's records only, so a
+  // favourite who was not mining this round vanished from the tab
+  // and its count while the badge still counted him — badge 2 over
+  // a tab saying "1 starred". Off-round favourites now render
+  // greyed, noted as not in this round (and carry no tap-to-jump:
+  // there is nobody on the board to jump to). The header count is
+  // the stored count — the same number the badge shows.
+  const favIds = favourites.list();
   let html =
     '<div class="lb-head"><div><div class="p-eyebrow">Favourites</div>' +
     '<div class="lb-title">Your miners</div></div>' +
-    '<div class="lb-count">' + favRecords.length + ' starred</div></div>';
-  if (!favRecords.length) {
+    '<div class="lb-count">' + favIds.length + ' starred</div></div>';
+  if (!favIds.length) {
     html += '<div class="lb-empty">No favourites yet.<br>Star a miner from the leaderboard or his profile card — your people will line up here.</div>';
   } else {
     html += '<div class="fav-grid">';
-    for (const record of favRecords) {
+    for (const id of favIds) {
+      const record = recordsById.get(id);
+      if (!record) {
+        html +=
+          '<div class="fav-chip off">' +
+            '<div class="p-ident" style="background:linear-gradient(135deg,#3a3a3a,#262626)">' +
+              esc(id.slice(0, 2).toUpperCase()) + '</div>' +
+            '<div class="fav-meta"><div class="fav-name">' +
+              esc(id.slice(0, 4) + '…' + id.slice(-4)) + '</div>' +
+            '<div class="fav-sub">Not in this round</div></div>' +
+            starBtn(id) +
+          '</div>';
+        continue;
+      }
       const liv = scene.liveryFor(record) || { torso: 0x888888, helmet: 0x555555 };
       const initials = record.handle.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase();
       const inRound = rankOf.has(record.id);
@@ -476,6 +499,10 @@ function renderPanel() {
 
 function switchTab(name) {
   activeTab = name === 'board' || name === 'favs' || name === 'mine' ? name : 'pit';
+  // HUNT-30 P8: opening a tab panel closes the profile (and opening
+  // a profile closes the panel — see openProfile). One dock, one
+  // owner; the surfaces never stack with one ghosting through.
+  if (activeTab !== 'pit' && openProfileId) closeProfile();
   const buttons = tabsEl.querySelectorAll('button[data-tab]');
   for (const b of buttons) b.classList.toggle('on', b.getAttribute('data-tab') === activeTab);
   if (activeTab === 'pit') {
@@ -529,14 +556,25 @@ function applyMineMark() {
 // The census snapshot the current standing was fetched under
 // (HUNT-30 M9) — feedWatch re-fetches when it changes.
 let standingSnapshot = null;
+// HUNT-30 M11: a request token for the standing fetch. Paste wallet
+// A (slow fetch), then wallet B (fast): without a token the last
+// fetch to RESOLVE won, and B's tab wore A's numbers under B's
+// address. Now a resolving fetch applies only if it is still the
+// latest request AND still belongs to the current mine wallet.
+let standingReq = 0;
 
 async function loadStanding(keepCurrent = false) {
+  const wallet = mineWallet;
+  const req = ++standingReq;
   if (!keepCurrent || mineStanding === undefined) mineStanding = undefined;
-  if (!mineWallet || MODE !== 'live') { mineStanding = null; return; }
+  if (!wallet || MODE !== 'live') { mineStanding = null; return; }
   try {
-    mineStanding = await fetchJson(FEED_ORIGIN + '/p/miners/' + mineWallet + '.json');
+    const s = await fetchJson(FEED_ORIGIN + '/p/miners/' + wallet + '.json');
+    if (req !== standingReq || mineWallet !== wallet) return; // superseded — discard
+    mineStanding = s;
     standingSnapshot = feed.manifest ? feed.manifest.census_snapshot_id : null;
   } catch {
+    if (req !== standingReq || mineWallet !== wallet) return; // superseded — discard
     mineStanding = null;
   }
   if (activeTab === 'mine' && !panelEl.hidden) renderPanel();
@@ -562,6 +600,7 @@ function clearMineWallet() {
   mineWallet = null;
   mineStanding = undefined;
   standingSnapshot = null;
+  standingReq += 1; // any in-flight standing fetch is now stale (M11)
   mineError = '';
   try { window.localStorage.removeItem(MINE_KEY); } catch { /* noop */ }
   scene.setMineMiner(null);
@@ -652,10 +691,14 @@ function renderMine() {
       statRow('Last round', String(s.last_round ?? '—')) +
       '<div class="p-lbl">Top tiles (census window)</div>' +
       '<div class="mine-tiles">' + (s.top_tiles || []).map((t) => '<span class="mine-tile">#' + t + '</span>').join('') + '</div>' +
+      // HUNT-30 B8: `modelled` is read through a guard — a standing
+      // file without the key used to throw inside this render and
+      // blank the WHOLE Mine tab. Absent, the section renders its
+      // rows as — and the rest of the tab stands.
       '<div class="p-sec">Modelled — the census&rsquo;s estimate, not a claim record</div>' +
-      statRow('ORE won · MODELLED', (typeof s.modelled.ore_won === 'number' ? s.modelled.ore_won.toFixed(2) + ' ORE' : '—')) +
-      statRow('Net SOL excl. ORE · MODELLED', solFmt(s.modelled.net_sol_excl_ore)) +
-      statRow('Break-even ORE price · MODELLED', (typeof s.modelled.breakeven_ore_price_sol === 'number' ? s.modelled.breakeven_ore_price_sol.toFixed(3) + ' SOL' : '—'));
+      statRow('ORE won · MODELLED', (s.modelled && typeof s.modelled.ore_won === 'number' ? s.modelled.ore_won.toFixed(2) + ' ORE' : '—')) +
+      statRow('Net SOL excl. ORE · MODELLED', solFmt(s.modelled ? s.modelled.net_sol_excl_ore : undefined)) +
+      statRow('Break-even ORE price · MODELLED', (s.modelled && typeof s.modelled.breakeven_ore_price_sol === 'number' ? s.modelled.breakeven_ore_price_sol.toFixed(3) + ' SOL' : '—'));
   }
   html += '<div class="mine-actions">' +
     (inRecords ? '<button class="mine-btn" data-mine-find="1">Find my miner</button>' : '') +
@@ -922,8 +965,15 @@ async function fetchRoundsSet() {
     if (!keep.has(k)) feed.cache.delete(k);
   }
   const set = want.map((n) => feed.cache.get(n)).filter(Boolean);
-  if (want.length && set.length < want.length) {
-    throw new Error('rounds incomplete: ' + set.length + '/' + want.length);
+  // Completeness is judged on PLAYABLE rounds, not on the full
+  // manifest window: the pre-P5 wholesale path played whatever
+  // the bulk file carried, and a manifest listing a round whose
+  // file is missing must not veto the rounds that did arrive
+  // (the stacks rig's single-round feed is exactly that shape).
+  // The cycle fails only when nothing playable was obtained —
+  // that is what M7's degraded counter counts.
+  if (want.length && set.length === 0) {
+    throw new Error('rounds unavailable: 0/' + want.length);
   }
   return set;
 }
@@ -1059,10 +1109,13 @@ window.__quarry = {
     view: mineWallet ? profiles.view(mineWallet) : null,
     inRecords: mineWallet ? recordsById.has(mineWallet) : false
   }),
+  tags: () => (typeof scene.tagStates === 'function' ? scene.tagStates() : []),
   minerScreenPos: (id) => scene.minerScreenPos(id),
   minerPos: (id) => scene.minerProbe(id),
   lifecycle: () => scene.lifecycle(),
   tiles: () => scene.tileWeights(),
+  tileHeat: () => (typeof scene.tileHeat === 'function' ? scene.tileHeat() : []),
+  tileScreenPos: (t) => (typeof scene.tileScreenPos === 'function' ? scene.tileScreenPos(t) : null),
   tagScreenPos: (id) => scene.tagScreenPos(id),
   interaction: () => scene.interactionState()
 };
