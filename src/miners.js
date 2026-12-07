@@ -87,6 +87,21 @@ const HOP_RATE = 22;         // board-wide hop starts per second (cap)
 const HOP_MAX_LIVE = 26;     // board-wide hops in flight (cap)
 
 // ---------------------------------------------------------------------
+// PER-TILE CAPACITY (owner rule 2026-12-06: "they can't all crowd one
+// tile"). No tile ever holds more than TILE_CAP standing miners. The
+// chain allows unlimited miners per tile — this cap is the Quarry's
+// own display/placement rule, NOT a chain rule, and the board says so
+// nowhere else. Picked from the live distribution firsthand (rounds
+// 499963 + 499950: 179-183 miners, natural max 13 per tile, mean
+// ~7.2): 12 binds only at the extreme tail, so the hottest tile
+// sheds 1-2 miners to their next-best worked tile instead of piling.
+// The owner tunes the number; it is reported, never silently locked.
+// placeOn is the single choke point (first placement, hops, close
+// stragglers), so every placement respects it.
+// ---------------------------------------------------------------------
+export const TILE_CAP = 12;
+
+// ---------------------------------------------------------------------
 // ROUND LIFECYCLE — the seams (owner catches, live phone testing
 // 2026-12-05 14:58-59 PST: "They are starting on a tile also" / "The
 // round doesn't end cleanly").
@@ -137,6 +152,13 @@ export function createMiners(deps) {
   const miners = [];
   const byId = new Map();
   const overflowCounts = new Map();
+  // Standing population per tile (PER-TILE CAP, above): maintained by
+  // placeOn alone, so the cap is a count, never a re-scan.
+  const tileCountArr = new Array(25).fill(0);
+  // THE OUTSIDE QUEUE (owner order 2026-12-06): set at round_close —
+  // the round is over, nobody is waiting any more. Cleared at the
+  // next round_open via onRoundReset.
+  let queueCleared = false;
   let clock = 0;
   // Placement timing runs on the EVENT clock (the round's own t, fed
   // in by onDeploy), never the render clock: the two decouple whenever
@@ -483,12 +505,39 @@ export function createMiners(deps) {
     return m.worked[hashId(m.id) % m.worked.length];
   }
 
+  // The single choke point for standing somewhere (first placement,
+  // hops, close stragglers): every placement flows through here, so
+  // the per-tile cap is enforced exactly once, in one place. Returns
+  // the position AND the tile actually assigned — a full wanted tile
+  // reroutes to the best tile the miner works that still has room
+  // (his worked set, most lamports first), or, if every tile he
+  // works is full, the least-full tile on the board. A miner already
+  // standing on the wanted tile keeps it (a hop home is not a new
+  // placement). The cap keeps every figure on a clean lattice slot:
+  // with 12 <= 25 slots, the golden-angle overflow path below is a
+  // guard that placement can no longer reach.
   function placeOn(m, tile) {
-    const assigned = assignSlot(tile);
+    let chosen = tile;
+    if (tileCountArr[tile] >= TILE_CAP && m.homeTile !== tile) {
+      const cands = m.worked.slice().sort((a, b) => (m.tiles[b] - m.tiles[a]) || (a - b));
+      chosen = null;
+      for (const t of cands) {
+        if (tileCountArr[t] < TILE_CAP) { chosen = t; break; }
+      }
+      if (chosen === null) {
+        chosen = 0;
+        for (let t = 1; t < 25; t++) if (tileCountArr[t] < tileCountArr[chosen]) chosen = t;
+      }
+    }
+    if (m.homeTile !== null && m.homeTile !== chosen) {
+      tileCountArr[m.homeTile] = Math.max(0, tileCountArr[m.homeTile] - 1);
+    }
+    if (m.homeTile !== chosen) tileCountArr[chosen] += 1;
+    const assigned = assignSlot(chosen);
     m.slot = assigned.slot;
     m.overflow = assigned.overflow;
-    m.homeTile = tile;
-    return slotWorld(tile, m.slot, m.overflow);
+    m.homeTile = chosen;
+    return { pos: slotWorld(chosen, m.slot, m.overflow), tile: chosen };
   }
 
   // A miner's first visible placement (ROUND LIFECYCLE, above): he
@@ -502,13 +551,13 @@ export function createMiners(deps) {
     if (tile === null || tile === undefined) {
       tile = m.worked.length ? m.worked[0] : 0;
     }
-    const pos = placeOn(m, tile);
-    m.figure.position.copy(pos);
-    m.figure.rotation.y = Math.atan2(-pos.x, -pos.z);
+    const placed = placeOn(m, tile);
+    m.figure.position.copy(placed.pos);
+    m.figure.rotation.y = Math.atan2(-placed.pos.x, -placed.pos.z);
     m.figure.visible = true;
     m.state = 'stand';
     m.spawnT = 0;
-    m.desired = tile;
+    m.desired = placed.tile;
     m.desiredSince = eventNow;
     m.lastMoveAt = eventNow;
   }
@@ -556,7 +605,12 @@ export function createMiners(deps) {
   // fans out over a few seconds instead of teleporting as one blob.
   function startHop(m) {
     const from = m.figure.position.clone();
-    const to = placeOn(m, m.desired);
+    const placed = placeOn(m, m.desired);
+    // A hop rerouted by the cap lands on the fallback tile and stays
+    // there: the desired tile updates to the tile actually taken, or
+    // the miner would retry the full tile every cooldown cycle.
+    m.desired = placed.tile;
+    const to = placed.pos;
     const dist = Math.hypot(to.x - from.x, to.z - from.z);
     m.state = 'hop';
     m.hop = {
@@ -572,6 +626,8 @@ export function createMiners(deps) {
 
   function onRoundReset() {
     overflowCounts.clear();
+    tileCountArr.fill(0);
+    queueCleared = false;
     hopsLive = 0;
     hopTokens = HOP_MAX_LIVE;
     eventNow = 0;
@@ -614,6 +670,11 @@ export function createMiners(deps) {
     roundClosed = true;
     closing = true;
     closeT = 0;
+    // THE OUTSIDE QUEUE clears at the close: the round is over, the
+    // wait is over — the stragglers below are placed for the ending,
+    // and everyone else (roster miners who never deployed) simply
+    // leaves the line with the round.
+    queueCleared = true;
     for (const m of miners) {
       if (m.state === 'dormant' && m.deploys >= 1) {
         placeIn(m, m.worked.length ? m.worked[m.worked.length - 1] : 0);
@@ -827,6 +888,55 @@ export function createMiners(deps) {
       }
     }
     return out;
+  }
+
+  // ---- THE OUTSIDE QUEUE (owner order 2026-12-06) ----
+  // The queue is the round roster's dormant tail: every miner in the
+  // round who is not standing on a tile yet, in roster order — stable
+  // all round, so a miner's position only moves as miners ahead of
+  // him place. Two sub-populations, reported separately by the probe
+  // so the page never conflates them: WAITERS (0 deploys — in the
+  // round, haven't acted yet; the bulk of the line at round open)
+  // and PLACING (1-2 deploys — under the pop-in trigger, gone within
+  // ~20ms of event time in a live round; measured max 1 at a time
+  // in rounds 499963 + 499950). Membership is real wallets from the
+  // live round's own roster — never invented, never demo.
+  function queueList() {
+    if (queueCleared) return [];
+    const out = [];
+    for (const m of miners) if (m.state === 'dormant') out.push(m);
+    return out;
+  }
+
+  // Verification probe for the queue: ordered members with their
+  // queue position, deploy state and plate identity, plus the
+  // sub-counts — so a rig can assert the line against the round's
+  // own roster instead of counting pixels.
+  function queueState() {
+    const list = queueList();
+    let waiting = 0;
+    let placing = 0;
+    for (const m of list) {
+      if (m.deploys === 0) waiting += 1; else placing += 1;
+    }
+    return {
+      count: list.length,
+      waiting,
+      placing,
+      cleared: queueCleared,
+      members: list.map((m, i) => ({
+        id: m.id,
+        pos: i + 1,
+        deploys: m.deploys,
+        tag: m.record.tag || m.record.handle || m.id
+      }))
+    };
+  }
+
+  // Standing population per tile (PER-TILE CAP): a copy, for the heat
+  // map and the tile labels — the same counts the cap enforces.
+  function tileCounts() {
+    return tileCountArr.slice();
   }
 
   // ---- selection ring (in-house addition, owner-directed 2026-12-04) ----
@@ -1180,5 +1290,5 @@ export function createMiners(deps) {
     }));
   }
 
-  return { group, setMiners, onDeploy, onRoundReset, onRoundClose, update, snapshot, setSelected, setMine, figurePosition, probe, updateRing, setTagStyle, pickTag, tagPosition, tagStates, liveryFor: livery, closePhase, closeSettled, lifecycle };
+  return { group, setMiners, onDeploy, onRoundReset, onRoundClose, update, snapshot, setSelected, setMine, figurePosition, probe, updateRing, setTagStyle, pickTag, tagPosition, tagStates, liveryFor: livery, closePhase, closeSettled, lifecycle, queueList, queueState, tileCounts };
 }

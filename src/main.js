@@ -19,6 +19,10 @@ const factPotEl = document.getElementById('fact-pot');
 const factLeaderEl = document.getElementById('fact-leader');
 const profileEl = document.getElementById('profile');
 const feedLineEl = document.getElementById('feed-line');
+const tileLabelsEl = document.getElementById('tile-labels');
+const heatLegendEl = document.getElementById('heat-legend');
+const queueLineEl = document.getElementById('queue-line');
+const queuePanelEl = document.getElementById('queue-panel');
 
 // ---- live feed (live feed build, 2026-12-05) ----
 // The board's default source is the LIVE CENSUS: an assembly on the
@@ -159,6 +163,8 @@ function createNullScene() {
     closeSettled: () => true,
     lifecycle: () => ({ phase: 'done', closeT: 0, eventNow: 0, standing: 0, closing: false }),
     tileWeights: () => [],
+    tileLabels: () => [],
+    queueState: () => ({ count: 0, waiting: 0, placing: 0, cleared: false, members: [], shown: 0, overflow: 0, slots: 0 }),
     setMinerTapHandler: noop,
     setSelectedMiner: noop,
     setMineMiner: noop,
@@ -188,6 +194,7 @@ try {
   document.body.appendChild(msg);
 }
 scene.start();
+requestAnimationFrame(labelLoop);
 window.addEventListener('resize', () => scene.resize());
 
 let state = createRoundState();
@@ -814,9 +821,112 @@ function renderSurfaces() {
   updateFacts();
   if (openProfileId) renderProfile();
   updateBadges();
+  updateQueueLine();
   // The mine tab's address input is never re-rendered out from under
   // the viewer's fingers; every other panel is a live view on the fold.
   if (!panelEl.hidden && !(activeTab === 'mine' && !mineWallet)) renderPanel();
+}
+
+// ---- TILE LABELS + HEAT LEGEND + OUTSIDE QUEUE LINE ----
+// (owner orders 2026-12-06: the full-board heat map and the outside
+// queue.) The labels are DOM chips positioned over the 3D board every
+// animation frame — they must track the camera even when no deploy
+// event arrives (a drag re-frames the board without touching the
+// fold). Text updates only when a tile's numbers change; the
+// transform updates every frame. The chips are dark-on-cream so they
+// stay readable over any heat colour, and the FULL badge is text, so
+// a full tile reads full even without colour.
+const labelDivs = [];
+let labelValues = [];
+let labelScales = [];
+let lastQueueSig = null;
+
+function updateTileLabels() {
+  if (!tileLabelsEl) return;
+  const labels = (typeof scene.tileLabels === 'function') ? scene.tileLabels() : [];
+  if (labelDivs.length === 0) {
+    for (let i = 0; i < 25; i++) {
+      const d = document.createElement('div');
+      d.className = 'tile-label';
+      d.hidden = true;
+      tileLabelsEl.appendChild(d);
+      labelDivs.push(d);
+    }
+  }
+  for (let i = 0; i < 25; i++) {
+    const lab = labels[i];
+    const div = labelDivs[i];
+    if (!lab || !lab.visible) { div.hidden = true; continue; }
+    div.hidden = false;
+    div.style.transform = 'translate(' + lab.x.toFixed(1) + 'px,' + lab.y.toFixed(1) + 'px) translate(-50%,-50%)';
+    // The label shrinks with its tile's on-screen pitch (scene.js):
+    // set only when it moves, so a camera drag doesn't rewrite 25
+    // style properties every frame for no change.
+    if (labelScales[i] !== lab.scale) {
+      labelScales[i] = lab.scale;
+      div.style.setProperty('--ls', lab.scale);
+    }
+    const val = lab.sol.toFixed(2) + '|' + lab.count + '|' + (lab.full ? 'F' : '');
+    if (labelValues[i] !== val) {
+      labelValues[i] = val;
+      div.innerHTML = '<span class="tl-sol">' + lab.sol.toFixed(2) + ' SOL</span>' +
+        '<span class="tl-count">' + lab.count + (lab.count === 1 ? ' miner' : ' miners') + '</span>' +
+        (lab.full ? '<span class="tl-full">FULL</span>' : '');
+    }
+  }
+}
+
+// The queue line is the waiting line in words: how many are outside,
+// who is next. It shows only while anyone waits; the moment the last
+// miner places, it hides. Overflow past the perimeter's slots gets a
+// chip that opens the panel listing the rest — nobody is ever clipped
+// away silently.
+function updateQueueLine() {
+  if (!queueLineEl) return;
+  const qs = (typeof scene.queueState === 'function') ? scene.queueState() : null;
+  if (!qs || qs.count === 0) {
+    queueLineEl.hidden = true;
+    if (queuePanelEl) queuePanelEl.hidden = true;
+    lastQueueSig = '';
+    return;
+  }
+  const sig = qs.count + '|' + qs.overflow + '|' + qs.members.slice(0, 3).map((m) => m.tag).join(',');
+  if (sig === lastQueueSig) return;
+  lastQueueSig = sig;
+  // The overflow panel is a live view too: if it is open, its list
+  // follows the line as miners place.
+  if (queuePanelEl && !queuePanelEl.hidden) renderQueuePanel(qs);
+  const next = qs.members.slice(0, 3).map((m) => esc(m.tag)).join(', ');
+  queueLineEl.hidden = false;
+  queueLineEl.innerHTML = '<span class="queue-text">Waiting outside: <b>' + qs.count + '</b>' +
+    (next ? ' — next: ' + next : '') + '</span>' +
+    (qs.overflow > 0 ? '<button type="button" id="queue-more" class="queue-more">+' + qs.overflow + ' more</button>' : '');
+  const moreBtn = document.getElementById('queue-more');
+  if (moreBtn) moreBtn.addEventListener('click', () => {
+    const open = queuePanelEl.hidden;
+    if (open) renderQueuePanel(qs);
+    queuePanelEl.hidden = !open;
+  });
+}
+
+function renderQueuePanel(qs) {
+  if (!queuePanelEl) return;
+  const rows = qs.members.slice(qs.shown).map((m) =>
+    '<div class="qp-row"><span class="qp-pos">#' + m.pos + '</span><span class="qp-tag">' + esc(m.tag) + '</span>' +
+    '<span class="qp-state">' + (m.deploys === 0 ? 'waiting' : 'placing') + '</span></div>').join('');
+  queuePanelEl.innerHTML = '<div class="qp-head">Waiting outside — beyond the line (' + qs.overflow + ' more)</div>' + rows +
+    '<button type="button" class="qp-close">Close</button>';
+  queuePanelEl.querySelector('.qp-close').addEventListener('click', () => { queuePanelEl.hidden = true; });
+}
+
+// The label loop runs every frame, independent of the event fold:
+// labels must follow the camera through drags and pinches, and the
+// queue line must drain the frame a miner places — neither waits for
+// the next deploy event to re-render.
+function labelLoop() {
+  updateTileLabels();
+  updateQueueLine();
+  requestAnimationFrame(labelLoop);
 }
 
 async function playEvents(events) {
@@ -1115,6 +1225,13 @@ window.__quarry = {
   lifecycle: () => scene.lifecycle(),
   tiles: () => scene.tileWeights(),
   tileHeat: () => (typeof scene.tileHeat === 'function' ? scene.tileHeat() : []),
+  tileLabels: () => (typeof scene.tileLabels === 'function' ? scene.tileLabels() : []),
+  queue: () => (typeof scene.queueState === 'function' ? scene.queueState() : { count: 0, waiting: 0, placing: 0, cleared: false, members: [], shown: 0, overflow: 0, slots: 0 }),
+  queueScreenPos: (s) => (typeof scene.queueScreenPos === 'function' ? scene.queueScreenPos(s) : null),
+  // Rig probe: the miner id a tap at (x, y) would pick, or null —
+  // lets a rig assert tap behaviour without synthesising pointer
+  // events (the gesture path itself is proven by the CDP tap test).
+  pick: (x, y) => (typeof scene.pickAt === 'function' ? scene.pickAt(x, y) : null),
   tileScreenPos: (t) => (typeof scene.tileScreenPos === 'function' ? scene.tileScreenPos(t) : null),
   tagScreenPos: (id) => scene.tagScreenPos(id),
   interaction: () => scene.interactionState()

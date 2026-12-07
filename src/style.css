@@ -665,3 +665,230 @@ body {
   gap: 8px;
   margin: 10px 0 4px;
 }
+
+/* ---- HEAT LEGEND + TILE LABELS + OUTSIDE QUEUE LINE ---- */
+/* (owner orders 2026-12-06: the full-board heat map and the outside
+   queue.) The legend is always on the board, in plain words — never
+   a tooltip, never a footnote. Tile labels are dark chips with cream
+   text, so they stay readable over any heat colour, from ground tone
+   to full red. The queue line is a slim strip under the legend,
+   visible only while anyone waits. */
+
+/* The legend sits under the brand, clear of the 11% banner: top
+   ~42px, centred, compact enough for a 390px phone. */
+#heat-legend {
+  position: fixed;
+  top: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  background: rgba(20, 12, 6, 0.62);
+  border: 1px solid rgba(232, 217, 189, 0.16);
+  border-radius: 10px;
+  padding: 6px 10px 7px;
+  pointer-events: none;
+  user-select: none;
+}
+
+#heat-legend .legend-title {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #e8d9bd;
+  text-align: center;
+  margin-bottom: 5px;
+}
+
+/* The gradient matches the tile ramp exactly (HEAT_STOPS, scene.js):
+   muted purple -> purple -> deep amber -> amber -> yellow -> orange
+   -> red, so the bar and the board can never disagree. */
+#heat-legend .legend-bar {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg,
+    #5a4a86 0%, #7d5aa8 10%, #a06a3a 24%, #c98a2e 42%,
+    #e8c33d 60%, #e87a2e 78%, #e23a2e 100%);
+}
+
+#heat-legend .legend-ends {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  color: rgba(232, 217, 189, 0.75);
+  margin-top: 4px;
+}
+
+/* The queue line: one slim strip under the legend, only while anyone
+   waits. It never overlaps the board — it is chrome, above it. */
+#queue-line {
+  position: fixed;
+  top: 100px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  white-space: normal;
+  text-align: center;
+  line-height: 1.4;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+  color: rgba(232, 217, 189, 0.9);
+  background: rgba(20, 12, 6, 0.62);
+  border: 1px solid rgba(232, 179, 61, 0.35);
+  border-radius: 999px;
+  padding: 5px 12px;
+  user-select: none;
+}
+
+#queue-line .queue-text b {
+  color: #ffd76a;
+}
+
+#queue-line .queue-more {
+  margin-left: 8px;
+  font: inherit;
+  font-weight: 700;
+  color: #111;
+  background: #e8b33d;
+  border: 0;
+  border-radius: 999px;
+  padding: 2px 9px;
+  cursor: pointer;
+}
+
+/* Tile labels: the overlay covers the pit; each label is positioned
+   by transform from main.js, so it tracks the camera. Dark chip +
+   cream text reads over ground tone and over full red alike. */
+#tile-labels {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.tile-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  background: rgba(10, 8, 6, 0.78);
+  border: 1px solid rgba(232, 217, 189, 0.22);
+  border-radius: calc(6px * var(--ls, 1));
+  padding: calc(2px * var(--ls, 1)) calc(5px * var(--ls, 1));
+  line-height: 1.25;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.tile-label .tl-sol {
+  font-size: calc(11px * var(--ls, 1));
+  font-weight: 700;
+  color: #ffd76a;
+}
+
+.tile-label .tl-count {
+  font-size: calc(10px * var(--ls, 1));
+  color: #e8d9bd;
+}
+
+.tile-label .tl-full {
+  font-size: calc(9px * var(--ls, 1));
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #111;
+  background: #e23a2e;
+  border-radius: calc(4px * var(--ls, 1));
+  padding: 0 calc(4px * var(--ls, 1));
+  margin-top: 1px;
+}
+
+/* Overflow panel: the queue members past the perimeter's slots. A
+   plain list — position, wallet, waiting/placing — opened from the
+   "+N more" chip, closed from its own button. */
+#queue-panel {
+  position: fixed;
+  left: 50%;
+  top: 140px;
+  transform: translateX(-50%);
+  z-index: 5;
+  width: min(340px, calc(100vw - 24px));
+  max-height: min(50dvh, 420px);
+  overflow-y: auto;
+  background: rgba(17, 17, 17, 0.97);
+  border: 1px solid rgba(232, 179, 61, 0.38);
+  border-radius: 12px;
+  padding: 12px;
+  color: #e8d9bd;
+}
+
+#queue-panel .qp-head {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #ffd76a;
+  margin-bottom: 8px;
+}
+
+#queue-panel .qp-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(232, 217, 189, 0.08);
+}
+
+#queue-panel .qp-pos {
+  color: rgba(232, 217, 189, 0.6);
+  min-width: 28px;
+}
+
+#queue-panel .qp-tag {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#queue-panel .qp-state {
+  color: rgba(232, 217, 189, 0.6);
+  font-size: 11px;
+}
+
+#queue-panel .qp-close {
+  margin-top: 10px;
+  width: 100%;
+  font: inherit;
+  font-weight: 700;
+  color: #111;
+  background: #e8b33d;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px;
+  cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  #heat-legend {
+    top: 40px;
+    padding: 5px 8px 6px;
+  }
+  #queue-line {
+    top: 94px;
+    font-size: 11px;
+  }
+  /* Tile-label sizes are driven by --ls (the tile's on-screen
+     pitch), not by the viewport — the back rows are already compact
+     where the board is tight. No fixed phone override. */
+}

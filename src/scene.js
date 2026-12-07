@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createParticles } from './particles.js';
-import { createMiners } from './miners.js';
+import { createMiners, TILE_CAP } from './miners.js';
+import { createQueue, queueSlotPos } from './queue.js';
 import { createWorld } from './world.js';
 import { mulberry32 } from './feed.js';
 
@@ -9,33 +10,48 @@ const GAP = 0.16;
 const PITCH = TILE + GAP; // 2.36
 const SPAN = 5 * TILE + 4 * GAP; // 11.64
 
-// ---------------- tile weight: plinth + share heat ----------------
+// ---------------- tile weight: plinth + count heat ----------------
 // CONCEPT REWORK (owner order 2026-12-05 13:58 PST): the gold bar
 // stacks are GONE. They hid the workers and the tile surface, and as
 // an encoding they read as decoration — height in raw lamports has
 // no scale and no comparison anchor. The one true purpose of the
 // per-tile deployed-SOL visual is: at a glance, see WHERE THE MONEY
 // IS this round. The TILE ITSELF now carries that, two ways, both
-// driven by the tile's SHARE of the round's deployed total (share,
-// not raw lamports — a share reads the same in a 2 SOL round and a
-// 200 SOL round):
-//   * PLINTH: the tile slab rises. Rise = PLINTH_MAX * heat(share),
+// driven by the tile's STANDING MINER COUNT (heat map, owner order
+// 2026-12-06 22:07 PST): live miners deploy exactly equal lamports
+// on every tile they touch, so per-tile SOL is flat by construction
+// (0.497-0.501 SOL in round 499963) and cannot differentiate tiles
+// — the miner count is the signal with a real spread (3-12). Heat
+// is count / TILE_CAP: a tile at the 12-miner cap reads 1.0 (red,
+// FULL), half full 0.5 (yellow), a lone miner 0.083 (purple cold
+// accent), empty 0 (ground tone):
+//   * PLINTH: the tile slab rises. Rise = PLINTH_MAX * heat(count),
 //     hard-capped at PLINTH_MAX (0.22 world units, ~1/5 of a figure's
-//     height) — a figure standing on the heaviest tile in the round
+//     height) — a figure standing on the fullest tile in the round
 //     is still fully visible, feet to head, standing ON his tile.
 //   * HEAT: the tile surface warms on HAUNT's thermal ramp (below),
-//     heat(share) = clamp01(share * 25 / 4): a tile holding exactly
-//     the average share (1/25) sits at 0.25, twice average at 0.5,
-//     four times average saturates. Plinth and heat move together
-//     from the same smoothed value, so height and colour never argue.
+//     heat(count) = clamp01(count / TILE_CAP). Plinth and heat move
+//     together from the same smoothed value, so height and colour
+//     never argue. SOL stays visible as text on every tile (the tile
+//     label), so the exact figure is on the board, not one tap away.
 // The exact SOL figure lives one tap away (miner profile grid +
 // round-close banner) and in the facts line's leader readout.
 const PLINTH_MAX = 0.22;       // max plinth rise from share heat
 const PLINTH_FLARE_MAX = 0.30; // absolute cap incl. winner/motherlode flare
 const TILE_THICKNESS = 0.5;    // the tile slab's resting thickness
 
-function shareHeat(share) {
-  return Math.max(0, Math.min(1, (share * 25) / 4));
+// HEAT METRIC (owner order 2026-12-06 22:07 PST — full-board heat
+// map): heat is the tile's standing miner count over the per-tile
+// cap — count / TILE_CAP. A full tile (12 miners) is 1.0, red;
+// half full (6) is 0.5, yellow; a lone miner is 0.083, the purple
+// cold accent; empty is 0, ground tone. The owner tunes the metric;
+// this is reported, never silently locked. (SOL-share used to drive
+// this — live miners sweep equal lamports, so SOL per tile is flat
+// 0.497-0.501 and carries no signal. The count is the same number
+// the cap enforces, so the cap, the heat and the plinth all state
+// one fact.)
+function countHeat(count) {
+  return Math.max(0, Math.min(1, count / TILE_CAP));
 }
 
 const AZ_BASE = (45 * Math.PI) / 180;
@@ -105,14 +121,6 @@ function tileCenter(tile) {
     x: (col - 2) * PITCH,
     z: (row - 2) * PITCH
   };
-}
-
-function rimPoint(i, n) {
-  const x = n <= 1 ? 0 : -SPAN * 0.46 + (SPAN * 0.92) * (i / (n - 1));
-  // INTEGRITY (2026-12-04): the queue stood at z=-6.54, past terrace
-  // 1's edge (half 6.52) — back feet hung over the drop. -6.37 keeps
-  // every foot on the terrace.
-  return { x, y: -0.5, z: -(SPAN / 2 + 0.55) };
 }
 
 export function createScene(canvas) {
@@ -251,10 +259,14 @@ export function createScene(canvas) {
   const miners = createMiners({
     tileCenter,
     tileTopY: plinthTopY,
-    tileSize: TILE,
-    rimPoint
+    tileSize: TILE
   });
   scene.add(miners.group);
+  // THE OUTSIDE QUEUE: the waiting line on the terraces, added after
+  // the miners so its markers render over the terrace, never under
+  // the board.
+  const queue = createQueue();
+  scene.add(queue.group);
 
   // The world outside the tiles (in-house addition, owner-directed
   // 2026-12-04): a self-contained decoration module — it reads nothing
@@ -555,8 +567,13 @@ export function createScene(canvas) {
 
     for (let i = 0; i < tileSurfaces.length; i++) {
       const surf = tileSurfaces[i];
-      const share = totalLamports > 0 ? surf.lamports / totalLamports : 0;
-      const target = exiting ? 0 : shareHeat(share);
+      // Heat is the standing miner count (countHeat, above) — the
+      // same count the per-tile cap enforces, so a tile at the cap
+      // reads full AND red, and the plinth and the colour state one
+      // fact. SOL per tile is flat in live rounds (equal sweep) and
+      // stays visible as text on the tile label instead.
+      const count = miners.tileCounts ? miners.tileCounts()[i] : 0;
+      const target = exiting ? 0 : countHeat(count);
       surf.shown += (target - surf.shown) * blend;
       if (surf.flash > 0) surf.flash = Math.max(0, surf.flash - dt * 2.2);
       if (surf.act > 0) surf.act *= Math.exp(-dt / 5);
@@ -585,16 +602,16 @@ export function createScene(canvas) {
 
       // ---- surface heat ----
       // The colour's heat is the LIVING value (owner ruling
-      // 2026-12-05): the smoothed share heat, raised by whatever is
+      // 2026-12-05): the smoothed count heat, raised by whatever is
       // warmer right now — recent deploy activity, or the deploy
       // flash itself — so a tile warms the moment money lands on
-      // it and cools back to its share as the moment passes. The
-      // lift is CAPPED at +0.30 above the tile's own share heat:
+      // it and cools back to its count as the moment passes. The
+      // lift is CAPPED at +0.30 above the tile's own count heat:
       // activity may warm a tile, never let it out-read a tile
-      // holding much more of the round — more share never reads
-      // colder (the same ruling's monotonicity law). The plinth
-      // above stays purely share-driven (settled law); the colour
-      // is share + life, bounded by share. At heat 0 the tint and
+      // holding many more miners — more miners never reads colder
+      // (the same ruling's monotonicity law). The plinth above
+      // stays purely count-driven (settled law); the colour is
+      // count + life, bounded by count. At heat 0 the tint and
       // the emissive are both 0: the tile is its ground tone.
       const actHeat = Math.max(surf.act * 0.5, surf.flash * 0.45);
       const colHeat = Math.max(surf.shown, Math.min(actHeat, surf.shown + 0.3));
@@ -902,6 +919,14 @@ export function createScene(canvas) {
 
     fx.update(dt);
     world.update(dt, elapsed);
+    // THE OUTSIDE QUEUE: the line is a presentation of the miners'
+    // own state, so it follows every frame — a miner's marker leaves
+    // the line the frame he places, and the line drains as the round
+    // fills. Cheap: queueList is a linear scan of the roster and the
+    // instanced update rewrites only the shown count's matrices.
+    if (queue && miners && typeof miners.queueList === 'function') {
+      queue.update(miners.queueList());
+    }
 
     updateCamera(elapsed, dt);
     updateGovernor(dt, rawDt);
@@ -985,6 +1010,45 @@ export function createScene(canvas) {
     if (miners && typeof miners.pickTag === 'function') {
       const tagId = miners.pickTag(pointerNdc, camera);
       if (tagId) return tagId;
+    }
+    // THE OUTSIDE QUEUE — checked BEFORE the figures' raycast. A tap
+    // on a waiting miner's pawn opens his profile too — the queue is
+    // part of the board, and a queued miner's identity is one tap
+    // away, the same as a placed one. The order matters: the ray
+    // through the front-corner queue slot passes over the board's
+    // front row, and the figures there are fat raycast targets — in
+    // run-3 the tap on slot 0 opened a STANDING miner's profile
+    // (25 deploys, tile 14) instead of the waiter standing in the
+    // slot. The pawn is the foreground target at its screen point,
+    // so the queue's screen-space pick claims the tap first; the
+    // raycast only sees taps no queue pawn is near.
+    // The pick is SCREEN-SPACE, not a raycast: the camera carries a
+    // slow ambient drift (azimuth ±1.5° over 90s), so a raycast
+    // against a 0.16-wide pawn (~4px on screen) misses whenever the
+    // board has drifted a few pixels since the probe — the pawns are
+    // smaller than the drift, the standing figures are not, which is
+    // why miner taps worked and queue taps never did (proven in the
+    // proof rig, 2026-12-06). Projecting each shown slot with the
+    // LIVE camera at the moment of the tap is immune to drift, and
+    // the 20px radius is a finger target: nearest slot wins, so
+    // adjacent pawns ( ~14px apart on the front edge) disambiguate
+    // by distance.
+    if (queue && miners && typeof miners.queueList === 'function') {
+      const list = miners.queueList();
+      const n = Math.min(list.length, queue.slotCount);
+      let best = null;
+      let bestD2 = 20 * 20;
+      for (let i = 0; i < n; i++) {
+        const p = queueSlotPos(i);
+        projectedV.set(p.x, p.y + 0.3, p.z);
+        projectedV.project(camera);
+        if (projectedV.z > 1) continue;
+        const sx = rect.left + (projectedV.x * 0.5 + 0.5) * rect.width;
+        const sy = rect.top + (-projectedV.y * 0.5 + 0.5) * rect.height;
+        const d2 = (sx - clientX) * (sx - clientX) + (sy - clientY) * (sy - clientY);
+        if (d2 < bestD2) { bestD2 = d2; best = list[i].id; }
+      }
+      if (best) return best;
     }
     raycaster.setFromCamera(pointerNdc, camera);
     const hits = raycaster.intersectObjects(miners.group.children, true);
@@ -1193,15 +1257,19 @@ export function createScene(canvas) {
       : { phase: 'open', closeT: 0, eventNow: 0, standing: 0, closing: false };
   }
 
-  // Per-tile weight readout (concept rework, 2026-12-05): the
-  // presentation state behind the plinth + heat, exposed for the
-  // proof rigs — lamports are the scene's own counters, share is
-  // derived, rise/heat are the smoothed values actually rendered.
+  // Per-tile weight readout (concept rework, 2026-12-05; heat
+  // metric re-based to miner count 2026-12-06): the presentation
+  // state behind the plinth + heat, exposed for the proof rigs —
+  // lamports are the scene's own counters, count is the standing
+  // population the cap enforces, rise/heat are the smoothed values
+  // actually rendered.
   function tileWeights() {
+    const counts = miners.tileCounts ? miners.tileCounts() : new Array(25).fill(0);
     return tileSurfaces.map((surf, tile) => ({
       tile,
       lamports: surf.lamports,
       share: totalLamports > 0 ? surf.lamports / totalLamports : 0,
+      count: counts[tile],
       heat: Math.round(surf.shown * 1000) / 1000,
       rise: Math.round(surf.rise * 1000) / 1000,
       flare: Math.round(surf.flare * 1000) / 1000
@@ -1214,11 +1282,28 @@ export function createScene(canvas) {
   // assert the ramp's promises on the app's own state, and pair it
   // with rendered-pixel samples at tileScreenPos.
   function tileHeat() {
+    const counts = miners.tileCounts ? miners.tileCounts() : new Array(25).fill(0);
     return tileSurfaces.map((surf, tile) => ({
       tile,
       share: totalLamports > 0 ? surf.lamports / totalLamports : 0,
+      count: counts[tile],
+      // base = the heat DEFINITION (standing count / cap) — exact and
+      // monotone in count by construction. countHeat = the smoothed
+      // shown heat the surface is actually displaying (it chases base
+      // and legitimately lags while counts move); heat = the colour
+      // heat, base + the activity lift. The outside-queue proof
+      // asserts monotonicity on base, and the colour rig asserts the
+      // display tracks base on the settled tail — never the other
+      // way round (run-2 read countHeat as the definition and failed
+      // on honest smoothing lag).
+      base: Math.round(countHeat(counts[tile]) * 1000) / 1000,
       heat: Math.round(surf.colHeat * 1000) / 1000,
-      shareHeat: Math.round(surf.shown * 1000) / 1000,
+      countHeat: Math.round(surf.shown * 1000) / 1000,
+      // flare is the motherlode/winner channel (up to +0.35 on
+      // heat) — the colour rig excludes flaring tiles from the
+      // lift bound, because their extra heat is the flare, not
+      // the activity lift.
+      flare: Math.round(surf.flare * 1000) / 1000,
       color: '#' + surf.material.color.getHexString(),
       emissive: '#' + surf.material.emissive.getHexString(),
       emissiveIntensity: Math.round(surf.material.emissiveIntensity * 1000) / 1000,
@@ -1228,9 +1313,83 @@ export function createScene(canvas) {
     }));
   }
 
+  // Tile label geometry for the DOM overlay (heat map, owner order
+  // 2026-12-06): every tile's screen position plus the numbers the
+  // label prints — SOL this round, standing miner count, heat, and
+  // whether the tile is at the cap (FULL). A tile behind the camera
+  // or off-screen reports visible:false so its label hides.
+  // SCALE: the label shrinks with the tile's on-screen pitch — the
+  // back rows are perspective-compressed, and a fixed-size chip
+  // overlaps its neighbours there (caught in the 390px proof
+  // captures). Scale = the room the pitch allows, clamped to
+  // [0.50, 1]: full size where the board is roomy (desktop, front
+  // rows), compact where it is tight (phone back rows) — never
+  // overlapping, never vanishing. The floor is 0.50 because the
+  // 390px run still kissed by 2px at 0.55 (run-2); below 0.50 the
+  // count line stops being readable, so the floor is a legibility
+  // line, not a tuning knob.
+  function tileLabels() {
+    const counts = miners.tileCounts ? miners.tileCounts() : new Array(25).fill(0);
+    const rect = canvas.getBoundingClientRect();
+    const project = (tile) => {
+      const c = tileCenter(tile);
+      projectedV.set(c.x, 0.1, c.z);
+      projectedV.project(camera);
+      return {
+        x: rect.left + (projectedV.x * 0.5 + 0.5) * rect.width,
+        y: rect.top + (-projectedV.y * 0.5 + 0.5) * rect.height,
+        behind: projectedV.z > 1
+      };
+    };
+    return tileSurfaces.map((surf, tile) => {
+      const p = project(tile);
+      const col = tile % 5;
+      const row = Math.floor(tile / 5);
+      const nx = project(row * 5 + (col < 4 ? col + 1 : col - 1));
+      const ny = project((row < 4 ? row + 1 : row - 1) * 5 + col);
+      const pitchX = Math.abs(nx.x - p.x);
+      const pitchY = Math.abs(ny.y - p.y);
+      const scale = Math.max(0.50, Math.min(1, pitchX / 68, pitchY / 28));
+      return {
+        tile,
+        x: p.x,
+        y: p.y,
+        visible: !p.behind && p.x >= -40 && p.x <= rect.width + 40 && p.y >= -40 && p.y <= rect.height + 40,
+        sol: surf.lamports / 1e9,
+        count: counts[tile],
+        heat: Math.round(surf.colHeat * 1000) / 1000,
+        full: counts[tile] >= TILE_CAP,
+        scale: Math.round(scale * 100) / 100
+      };
+    });
+  }
+
+  // The outside queue's state, for the DOM queue line + overflow chip
+  // and the proof rigs: ordered members, sub-counts, and the
+  // overflow past the perimeter's slots.
+  function queueState() {
+    const q = miners.queueState ? miners.queueState() : { count: 0, waiting: 0, placing: 0, cleared: false, members: [] };
+    const qs = queue.state();
+    return { ...q, shown: qs.shown, overflow: qs.overflow, slots: qs.slots };
+  }
+
   function tileScreenPos(tile) {
     const c = tileCenter(tile);
     projectedV.set(c.x, 0.1, c.z);
+    projectedV.project(camera);
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: rect.left + (projectedV.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-projectedV.y * 0.5 + 0.5) * rect.height
+    };
+  }
+
+  // Screen position of a queue slot (proof surface, like
+  // tileScreenPos): lets a rig tap a waiting marker and assert the
+  // profile opens, instead of guessing pixels.
+  function queueScreenPos(slot) {
+    const p = queueSlotPos(slot);
+    projectedV.set(p.x, p.y + 0.3, p.z);
     projectedV.project(camera);
     const rect = canvas.getBoundingClientRect();
     return {
@@ -1254,7 +1413,11 @@ export function createScene(canvas) {
     lifecycle,
     tileWeights,
     tileHeat,
+    tileLabels,
+    queueState,
     tileScreenPos,
+    queueScreenPos,
+    pickAt,
     setMinerTapHandler,
     setSelectedMiner,
     setMineMiner,

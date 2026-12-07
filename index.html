@@ -10,6 +10,24 @@
     <canvas id="pit"></canvas>
     <div id="brand">ORE Quarry</div>
     <div id="banner"></div>
+    <!-- HEAT LEGEND (owner order 2026-12-06): always on the board, in
+         plain words — heat is the miners working the tile, pale is
+         few, red is full. The gradient matches the tile ramp exactly;
+         each tile's own number is printed on the tile itself, so the
+         heat reads even without colour. -->
+    <div id="heat-legend" aria-label="Tile heat legend">
+      <span class="legend-title">Tile heat = miners working the tile</span>
+      <span class="legend-bar" aria-hidden="true"></span>
+      <span class="legend-ends"><span>Cold — few miners</span><span>Hot — full (12 miners)</span></span>
+    </div>
+    <!-- THE OUTSIDE QUEUE line (owner order 2026-12-06): the waiting
+         miners, in words — shown only while anyone is waiting. -->
+    <div id="queue-line" hidden></div>
+    <!-- Tile labels: one chip per tile (SOL + miner count + FULL),
+         positioned over the 3D board by main.js every frame. -->
+    <div id="tile-labels" aria-hidden="true"></div>
+    <!-- Overflow panel: the queue members past the perimeter's slots. -->
+    <div id="queue-panel" hidden></div>
     <div id="facts-line">Round <span id="fact-round">—</span> · <span id="fact-miners">0</span> miners · <span id="fact-pot">0.0000 SOL</span><span id="fact-leader"></span></div>
     <div id="feed-line">Connecting to the live census…</div>
     <div id="profile" hidden></div>
