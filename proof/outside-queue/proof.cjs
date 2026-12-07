@@ -35,6 +35,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- static server for dist/ ----------
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+// TARGET_URL: when set, the rig proves the deployed page at that
+// URL instead of the local dist/ (live proof after a deploy).
+// The local server is not started in that mode.
+const TARGET_URL = process.env.TARGET_URL || null;
 const server = http.createServer((req, res) => {
   const urlPath = decodeURIComponent(req.url.split('?')[0]);
   let file = path.join(DIST, urlPath === '/' ? 'index.html' : urlPath);
@@ -42,7 +46,7 @@ const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
 });
-server.listen(PORT);
+if (!TARGET_URL) server.listen(PORT);
 
 // ---------- minimal CDP client (same shape as capture.js) ----------
 let msgId = 0;
@@ -116,7 +120,7 @@ async function runViewport(label, width, height, port, doTapTest) {
     await send('Emulation.setDeviceMetricsOverride', {
       width, height, deviceScaleFactor: width <= 500 ? 2 : 1, mobile: width <= 500
     });
-    await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/` });
+    await send('Page.navigate', { url: TARGET_URL || `http://127.0.0.1:${PORT}/` });
     await waitFor(`window.__quarry && __quarry.mode() === 'live'`, 60000, label + ' live mode');
     const mode = await evalJs(`__quarry.mode()`);
     check(label + ': live feed mode', mode === 'live', 'mode=' + mode);
